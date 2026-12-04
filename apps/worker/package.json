@@ -25,7 +25,7 @@
     "@sentry/profiling-node": "^10.58.0",
     "bullmq": "^5.34.6",
     "dotenv-flow": "^4.1.0",
-    "expo-server-sdk": "^3.10.0",
+    "expo-server-sdk": "^8.0.0",
     "ioredis": "^5.4.2",
     "lib0": "^0.2.117",
     "mammoth": "^1.12.0",

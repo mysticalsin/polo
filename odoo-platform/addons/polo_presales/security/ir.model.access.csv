@@ -1,0 +1,4 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_polo_presales_engine_user,polo.presales.engine user,model_polo_presales_engine,base.group_user,1,0,0,0
+access_polo_presales_engine_viewer,polo.presales.engine viewer,model_polo_presales_engine,polo_core.group_polo_viewer,1,0,0,0
+access_polo_presales_engine_admin,polo.presales.engine admin,model_polo_presales_engine,polo_core.group_polo_admin,1,1,1,1

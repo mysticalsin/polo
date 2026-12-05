@@ -1,0 +1,27 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_polo_cs_subscription_viewer,polo.cs.subscription viewer,model_polo_cs_subscription,polo_core.group_polo_viewer,1,0,0,0
+access_polo_cs_subscription_cs,polo.cs.subscription cs,model_polo_cs_subscription,polo_core.group_polo_cs,1,1,1,0
+access_polo_cs_subscription_manager,polo.cs.subscription manager,model_polo_cs_subscription,polo_core.group_polo_manager,1,1,1,0
+access_polo_cs_subscription_admin,polo.cs.subscription admin,model_polo_cs_subscription,polo_core.group_polo_admin,1,1,1,1
+access_polo_cs_health_score_viewer,polo.cs.health.score viewer,model_polo_cs_health_score,polo_core.group_polo_viewer,1,0,0,0
+access_polo_cs_health_score_cs,polo.cs.health.score cs,model_polo_cs_health_score,polo_core.group_polo_cs,1,0,1,0
+access_polo_cs_health_score_admin,polo.cs.health.score admin,model_polo_cs_health_score,polo_core.group_polo_admin,1,1,1,1
+access_polo_cs_churn_signal_viewer,polo.cs.churn.signal viewer,model_polo_cs_churn_signal,polo_core.group_polo_viewer,1,0,0,0
+access_polo_cs_churn_signal_cs,polo.cs.churn.signal cs,model_polo_cs_churn_signal,polo_core.group_polo_cs,1,1,1,0
+access_polo_cs_churn_signal_admin,polo.cs.churn.signal admin,model_polo_cs_churn_signal,polo_core.group_polo_admin,1,1,1,1
+access_polo_cs_nps_survey_viewer,polo.cs.nps.survey viewer,model_polo_cs_nps_survey,polo_core.group_polo_viewer,1,0,0,0
+access_polo_cs_nps_survey_cs,polo.cs.nps.survey cs,model_polo_cs_nps_survey,polo_core.group_polo_cs,1,1,1,0
+access_polo_cs_nps_survey_admin,polo.cs.nps.survey admin,model_polo_cs_nps_survey,polo_core.group_polo_admin,1,1,1,1
+access_polo_cs_nps_response_viewer,polo.cs.nps.response viewer,model_polo_cs_nps_response,polo_core.group_polo_viewer,1,0,0,0
+access_polo_cs_nps_response_cs,polo.cs.nps.response cs,model_polo_cs_nps_response,polo_core.group_polo_cs,1,0,1,0
+access_polo_cs_nps_response_admin,polo.cs.nps.response admin,model_polo_cs_nps_response,polo_core.group_polo_admin,1,1,1,1
+access_polo_cs_renewal_viewer,polo.cs.renewal viewer,model_polo_cs_renewal,polo_core.group_polo_viewer,1,0,0,0
+access_polo_cs_renewal_cs,polo.cs.renewal cs,model_polo_cs_renewal,polo_core.group_polo_cs,1,1,1,0
+access_polo_cs_renewal_admin,polo.cs.renewal admin,model_polo_cs_renewal,polo_core.group_polo_admin,1,1,1,1
+access_polo_cs_expansion_viewer,polo.cs.expansion viewer,model_polo_cs_expansion,polo_core.group_polo_viewer,1,0,0,0
+access_polo_cs_expansion_cs,polo.cs.expansion cs,model_polo_cs_expansion,polo_core.group_polo_cs,1,1,1,0
+access_polo_cs_expansion_admin,polo.cs.expansion admin,model_polo_cs_expansion,polo_core.group_polo_admin,1,1,1,1
+access_polo_service_case_viewer,polo.service.case viewer,model_polo_service_case,polo_core.group_polo_viewer,1,0,0,0
+access_polo_service_case_user,polo.service.case user,model_polo_service_case,polo_core.group_polo_user,1,1,1,0
+access_polo_service_case_cs,polo.service.case cs,model_polo_service_case,polo_core.group_polo_cs,1,1,1,0
+access_polo_service_case_admin,polo.service.case admin,model_polo_service_case,polo_core.group_polo_admin,1,1,1,1

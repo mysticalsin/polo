@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <menuitem id="menu_polo_comms_root"
+              name="Communications"
+              parent="polo_core.menu_polo_root"
+              sequence="60"
+              groups="polo_core.group_polo_viewer"/>
+
+    <menuitem id="menu_polo_emails"
+              name="Emails"
+              parent="menu_polo_comms_root"
+              action="action_polo_email_message"
+              sequence="10"/>
+
+    <menuitem id="menu_polo_calls"
+              name="Call Sessions"
+              parent="menu_polo_comms_root"
+              action="action_polo_call_session"
+              sequence="20"/>
+
+    <menuitem id="menu_polo_booking_pages"
+              name="Booking Pages"
+              parent="menu_polo_comms_root"
+              action="action_polo_booking_page"
+              sequence="30"/>
+
+    <menuitem id="menu_polo_bookings"
+              name="Scheduled Bookings"
+              parent="menu_polo_comms_root"
+              action="action_polo_booking"
+              sequence="35"/>
+
+    <menuitem id="menu_polo_sms_messages"
+              name="SMS Messages"
+              parent="menu_polo_comms_root"
+              action="action_polo_sms_message"
+              sequence="40"/>
+
+    <menuitem id="menu_polo_sms_consents"
+              name="SMS Consent"
+              parent="menu_polo_comms_root"
+              action="action_polo_sms_consent"
+              sequence="45"/>
+
+    <menuitem id="menu_polo_workflows"
+              name="Workflows"
+              parent="menu_polo_comms_root"
+              action="action_polo_workflow"
+              sequence="50"/>
+
+    <menuitem id="menu_polo_webhooks"
+              name="Webhook Subscriptions"
+              parent="menu_polo_comms_root"
+              action="action_polo_webhook_subscription"
+              sequence="60"
+              groups="polo_core.group_polo_manager"/>
+
+    <menuitem id="menu_polo_integration_configs"
+              name="Integration Configs"
+              parent="menu_polo_comms_root"
+              action="action_polo_integration_config"
+              sequence="70"
+              groups="polo_core.group_polo_manager"/>
+
+    <menuitem id="menu_polo_integration_tokens"
+              name="OAuth Tokens"
+              parent="menu_polo_comms_root"
+              action="action_polo_integration_token"
+              sequence="80"
+              groups="polo_core.group_polo_user"/>
+</odoo>

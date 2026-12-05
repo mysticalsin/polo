@@ -1,0 +1,29 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_polo_pipeline_viewer,polo.pipeline viewer,model_polo_pipeline,polo_core.group_polo_viewer,1,0,0,0
+access_polo_pipeline_manager,polo.pipeline manager,model_polo_pipeline,polo_core.group_polo_manager,1,1,1,1
+access_polo_decision_unit_viewer,polo.decision.unit viewer,model_polo_decision_unit,polo_core.group_polo_viewer,1,0,0,0
+access_polo_decision_unit_user,polo.decision.unit user,model_polo_decision_unit,polo_core.group_polo_user,1,1,1,1
+access_polo_bid_score_viewer,polo.bid.score viewer,model_polo_bid_score,polo_core.group_polo_viewer,1,0,0,0
+access_polo_bid_score_bid_mgr,polo.bid.score bid manager,model_polo_bid_score,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_memos_trace_viewer,polo.memos.trace viewer,model_polo_memos_trace,polo_core.group_polo_viewer,1,0,0,0
+access_polo_memos_trace_user,polo.memos.trace user,model_polo_memos_trace,polo_core.group_polo_user,1,0,1,0
+access_polo_memos_policy_viewer,polo.memos.policy viewer,model_polo_memos_policy,polo_core.group_polo_viewer,1,0,0,0
+access_polo_memos_policy_manager,polo.memos.policy manager,model_polo_memos_policy,polo_core.group_polo_manager,1,1,1,1
+access_polo_memos_world_model_viewer,polo.memos.world.model viewer,model_polo_memos_world_model,polo_core.group_polo_viewer,1,0,0,0
+access_polo_memos_world_model_manager,polo.memos.world.model manager,model_polo_memos_world_model,polo_core.group_polo_manager,1,1,1,1
+access_polo_competitor_viewer,polo.competitor viewer,model_polo_competitor,polo_core.group_polo_viewer,1,0,0,0
+access_polo_competitor_user,polo.competitor user,model_polo_competitor,polo_core.group_polo_user,1,1,1,1
+access_polo_competitor_insight_viewer,polo.competitor.insight viewer,model_polo_competitor_insight,polo_core.group_polo_viewer,1,0,0,0
+access_polo_competitor_insight_user,polo.competitor.insight user,model_polo_competitor_insight,polo_core.group_polo_user,1,1,1,1
+access_polo_win_loss_viewer,polo.win.loss viewer,model_polo_win_loss,polo_core.group_polo_viewer,1,0,0,0
+access_polo_win_loss_user,polo.win.loss user,model_polo_win_loss,polo_core.group_polo_user,1,1,1,1
+access_polo_forecast_viewer,polo.forecast viewer,model_polo_forecast,polo_core.group_polo_viewer,1,0,0,0
+access_polo_forecast_user,polo.forecast user,model_polo_forecast,polo_core.group_polo_user,1,1,1,1
+access_polo_bid_opportunity_viewer,polo.bid.opportunity viewer,model_polo_bid_opportunity,polo_core.group_polo_viewer,1,0,0,0
+access_polo_bid_opportunity_bid_mgr,polo.bid.opportunity bid manager,model_polo_bid_opportunity,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_lead_rot_config_viewer,polo.lead.rot.config viewer,model_polo_lead_rot_config,polo_core.group_polo_viewer,1,0,0,0
+access_polo_lead_rot_config_manager,polo.lead.rot.config manager,model_polo_lead_rot_config,polo_core.group_polo_manager,1,1,1,1
+access_polo_predictive_model_viewer,polo.predictive.model viewer,model_polo_predictive_model,polo_core.group_polo_viewer,1,0,0,0
+access_polo_predictive_model_admin,polo.predictive.model admin,model_polo_predictive_model,polo_core.group_polo_admin,1,1,1,1
+access_polo_predictive_score_viewer,polo.predictive.score viewer,model_polo_predictive_score,polo_core.group_polo_viewer,1,0,0,0
+access_polo_predictive_score_user,polo.predictive.score user,model_polo_predictive_score,polo_core.group_polo_user,1,1,1,1

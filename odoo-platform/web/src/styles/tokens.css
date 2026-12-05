@@ -1,0 +1,218 @@
+/* Polo PreSales — Canonical Apple-HIG Design Tokens (Light + Dark)
+   Preserves exact #006b4f deep green accent, near-monochrome neutrals,
+   WCAG 2.2 AA contrast (>= 4.5:1 normal text, >= 3:1 UI/focus), 8px spatial grid,
+   and 9-step typography scale. */
+
+:root,
+[data-theme='light'] {
+  /* Brand — deep green, one accent across the whole product */
+  --brand-primary: #006b4f; /* 6.53:1 on white; white on it = 6.53:1 */
+  --brand-primary-hover: #005a42;
+  --brand-primary-press: #004a37;
+  --brand-primary-tint: #e3f2ec; /* brand-primary on tint = 5.65:1 */
+  --brand-deep: #00402f;
+
+  /* SERUM Glass system */
+  --serum-bg: #f7f9fc;
+  --serum-surface: rgba(255, 255, 255, 0.82);
+  --serum-surface-solid: #ffffff;
+  --serum-surface-soft: rgba(244, 248, 255, 0.74);
+  --serum-border: rgba(7, 26, 68, 0.11);
+  --serum-text: #071a44;
+  --serum-blue: #005fcc;
+  --serum-cyan: #52c7ff;
+  --serum-violet: #7a5af8;
+
+  /* Surfaces — calm near-monochrome neutrals */
+  --surface-page: #fafafa;
+  --surface-card: #ffffff;
+  --surface-sidebar: #f7f7f7;
+  --surface-sunken: #f0f0f0;
+  --surface-overlay: rgba(0, 0, 0, 0.32);
+  --surface-soft: #f8f8f8;
+  --surface-hover: #f2f2f2;
+  --surface-raised: #ffffff;
+  --surface-input: #ffffff;
+
+  /* Foregrounds — verified WCAG 2.2 AA */
+  --fg-primary: #171717; /* 16.9:1 on white */
+  --fg-secondary: #5c5c5c; /* 7.0:1 on white */
+  --fg-tertiary: #6b6b6b; /* 5.3:1 on white */
+  --fg-muted: #6b6b6b;
+  --fg-inverted: #ffffff;
+  --fg-on-brand: #ffffff;
+  --fg-disabled: #a3a3a3;
+
+  /* Borders */
+  --border-subtle: #efefef;
+  --border-default: #e2e2e2;
+  --border-strong: #c7c7c7;
+  --border-focus: #006b4f; /* 6.53:1 on white */
+
+  /* Semantic — >= 4.5:1 on both white and tint */
+  --success: #177048;
+  --success-tint: #e4f4ec;
+  --warning: #8a5a00;
+  --warning-tint: #fbf1dc;
+  --danger: #b82032;
+  --danger-tint: #fbe5e8;
+  --info: #5e47ec;
+  --info-tint: #ece8ff;
+
+  /* Tag palette */
+  --tag-blue-bg: #e5ecff;
+  --tag-blue-fg: #2540e0;
+  --tag-jade-bg: #def2e5;
+  --tag-jade-fg: #1a7a4d;
+  --tag-amber-bg: #fbf1dc;
+  --tag-amber-fg: #8a5a00;
+  --tag-tomato-bg: #fbe0d6;
+  --tag-tomato-fg: #b03018;
+  --tag-purple-bg: #ece0fb;
+  --tag-purple-fg: #6232c2;
+  --tag-teal-bg: #ddf2ef;
+  --tag-teal-fg: #0c7368;
+  --tag-gray-bg: #f0f0f0;
+  --tag-gray-fg: #525252;
+
+  /* Chart palette */
+  --chart-1: #006b4f;
+  --chart-2: #2c4bff;
+  --chart-3: #d08a00;
+  --chart-4: #8b5cf6;
+  --chart-5: #0ea5e9;
+  --chart-6: #f43f5e;
+  --chart-7: #10b981;
+
+  /* Sidebar & presence */
+  --sidebar-fg: #6b6b6b;
+  --sidebar-fg-active: #171717;
+  --sidebar-hover: rgba(0, 0, 0, 0.04);
+  --sidebar-active: rgba(0, 107, 79, 0.1);
+  --presence-online: #1a9e5c;
+  --presence-offline: #8a8a8a;
+
+  /* Shadows */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.03), 0 0 1px rgba(0, 0, 0, 0.02);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.02);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.06), 0 2px 6px rgba(0, 0, 0, 0.03);
+  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.09), 0 4px 12px rgba(0, 0, 0, 0.04);
+  --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #006b4f;
+
+  /* 8px Spatial Grid */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --rail-width: 56px;
+  --topbar-height: 56px;
+
+  /* 9-step Type Scale */
+  --text-2xs: 0.6875rem; /* 11px */
+  --text-xs: 0.75rem; /* 12px */
+  --text-sm: 0.8125rem; /* 13px */
+  --text-base: 0.875rem; /* 14px */
+  --text-md: 1rem; /* 16px */
+  --text-lg: 1.125rem; /* 18px */
+  --text-xl: 1.25rem; /* 20px */
+  --text-2xl: 1.5rem; /* 24px */
+  --text-3xl: 1.875rem; /* 30px */
+
+  /* Radii */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-full: 9999px;
+}
+
+/* Dark theme — accessible deep void aesthetic with split brand fill/foreground */
+[data-theme='dark'] {
+  --brand-primary: #00805e; /* white text on fill = 4.94:1 */
+  --brand-primary-hover: #009a71;
+  --brand-primary-press: #006b4f;
+  --brand-primary-tint: rgba(63, 190, 147, 0.18);
+  --brand-deep: #3fbe93; /* foreground accent: 8.38:1 on near-black */
+
+  --serum-bg: #05070d;
+  --serum-surface: rgba(14, 18, 29, 0.82);
+  --serum-surface-solid: #0e121d;
+  --serum-surface-soft: rgba(20, 26, 42, 0.72);
+  --serum-border: rgba(122, 154, 255, 0.2);
+  --serum-text: #f8fbff;
+  --serum-blue: #63a8ff;
+  --serum-cyan: #69d6ff;
+  --serum-violet: #9b86ff;
+
+  --surface-page: #010102;
+  --surface-card: #0c0c0e;
+  --surface-sidebar: #09090b;
+  --surface-sunken: #070708;
+  --surface-overlay: rgba(0, 0, 0, 0.82);
+  --surface-soft: #121214;
+  --surface-hover: #18181b;
+  --surface-raised: #1c1c1e;
+  --surface-input: #0c0c0e;
+
+  --fg-primary: #f8fafc;
+  --fg-secondary: #a1a1aa;
+  --fg-tertiary: #92929d; /* 5.04:1 on dark card */
+  --fg-muted: #92929d;
+  --fg-inverted: #010102;
+  --fg-on-brand: #ffffff;
+  --fg-disabled: #52525b;
+
+  --border-subtle: #22242a;
+  --border-default: #2d3039;
+  --border-strong: #3e424f;
+  --border-focus: #3fbe93; /* 8.38:1 on near-black */
+
+  --success: #34d399;
+  --success-tint: rgba(52, 211, 153, 0.16);
+  --warning: #fbbf24;
+  --warning-tint: rgba(251, 191, 36, 0.16);
+  --danger: #fb7185;
+  --danger-tint: rgba(251, 113, 133, 0.16);
+  --info: #a5b0ff;
+  --info-tint: rgba(129, 140, 248, 0.18);
+
+  --tag-blue-bg: rgba(101, 132, 255, 0.18);
+  --tag-blue-fg: #a8b9ff;
+  --tag-jade-bg: rgba(52, 211, 153, 0.16);
+  --tag-jade-fg: #6ee7b7;
+  --tag-amber-bg: rgba(251, 191, 36, 0.16);
+  --tag-amber-fg: #fcd34d;
+  --tag-tomato-bg: rgba(251, 113, 133, 0.16);
+  --tag-tomato-fg: #fda4af;
+  --tag-purple-bg: rgba(167, 139, 250, 0.18);
+  --tag-purple-fg: #c4b5fd;
+  --tag-teal-bg: rgba(45, 212, 191, 0.16);
+  --tag-teal-fg: #5eead4;
+  --tag-gray-bg: rgba(113, 113, 122, 0.16);
+  --tag-gray-fg: #a1a1aa;
+
+  --chart-1: #3fbe93;
+  --chart-2: #6584ff;
+  --chart-3: #fbbf24;
+  --chart-4: #a78bfa;
+  --chart-5: #38bdf8;
+  --chart-6: #fb7185;
+  --chart-7: #4ade80;
+
+  --sidebar-fg: #a1a1aa;
+  --sidebar-fg-active: #f8fafc;
+  --sidebar-hover: rgba(255, 255, 255, 0.05);
+  --sidebar-active: rgba(63, 190, 147, 0.18);
+  --presence-online: #34d399;
+  --presence-offline: #71717a;
+
+  --shadow-xs: 0 0 0 1px rgba(255, 255, 255, 0.03);
+  --shadow-sm: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 4px 12px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 30px rgba(0, 0, 0, 0.55);
+  --focus-ring: 0 0 0 2px #0c0c0e, 0 0 0 4px #3fbe93;
+}

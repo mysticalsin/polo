@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="cron_polo_rfp_stuck_run_reaper" model="ir.cron">
+            <field name="name">Polo RFP: 5-Minute Stuck Orchestration Reaper (>30m)</field>
+            <field name="model_id" ref="model_polo_rfp_orchestration"/>
+            <field name="state">code</field>
+            <field name="code">model.cron_reap_stuck_orchestrations(30)</field>
+            <field name="interval_number">5</field>
+            <field name="interval_type">minutes</field>
+            <field name="active" eval="True"/>
+        </record>
+    </data>
+</odoo>

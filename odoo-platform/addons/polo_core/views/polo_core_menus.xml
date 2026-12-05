@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Locked Shared Contract: Root Menu XML ID polo_core.menu_polo_root (sequence 10) -->
+    <menuitem
+        id="menu_polo_root"
+        name="Polo 360°"
+        sequence="10"
+        groups="polo_core.group_polo_viewer"/>
+
+    <menuitem
+        id="menu_polo_analytics_section"
+        name="Analytics"
+        parent="polo_core.menu_polo_root"
+        sequence="60"
+        groups="polo_core.group_polo_viewer"/>
+
+    <menuitem
+        id="menu_polo_governance_section"
+        name="Administration"
+        parent="polo_core.menu_polo_root"
+        sequence="90"
+        groups="polo_core.group_polo_manager"/>
+
+    <menuitem
+        id="menu_polo_custom_schema_section"
+        name="Custom Schema"
+        parent="polo_core.menu_polo_governance_section"
+        sequence="40"
+        groups="polo_core.group_polo_admin"/>
+
+    <menuitem
+        id="menu_polo_gdpr_section"
+        name="Compliance &amp; GDPR"
+        parent="polo_core.menu_polo_governance_section"
+        sequence="60"
+        groups="polo_core.group_polo_admin"/>
+</odoo>

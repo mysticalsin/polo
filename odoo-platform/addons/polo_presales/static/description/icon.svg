@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="poloBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#006B4F"/>
+      <stop offset="100%" stop-color="#003D2E"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#poloBg)"/>
+  <circle cx="94" cy="34" r="10" fill="#34D399"/>
+  <path d="M40 94V34h26c14.4 0 24 8.2 24 20.8 0 12.6-9.6 20.8-24 20.8H54V94H40zm14-31.2h11.2c6.8 0 10.8-3.1 10.8-8s-4-8-10.8-8H54v16z" fill="#FFFFFF"/>
+</svg>

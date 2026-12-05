@@ -1,0 +1,400 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- SERUM Config Version Views -->
+    <record id="view_polo_serum_config_version_list" model="ir.ui.view">
+        <field name="name">polo.serum.config.version.list</field>
+        <field name="model">polo.serum.config.version</field>
+        <field name="arch" type="xml">
+            <list string="SERUM Policy Versions">
+                <field name="environment" widget="badge"/>
+                <field name="config_key"/>
+                <field name="policy_name"/>
+                <field name="version_number"/>
+                <field name="status" widget="badge" decoration-success="status == 'published'" decoration-info="status == 'approved'" decoration-warning="status == 'pending_approval'" decoration-danger="status == 'rolled_back'"/>
+                <field name="approved_by_id"/>
+                <field name="published_at"/>
+                <field name="checksum_sha256"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_serum_config_version_form" model="ir.ui.view">
+        <field name="name">polo.serum.config.version.form</field>
+        <field name="model">polo.serum.config.version</field>
+        <field name="arch" type="xml">
+            <form string="SERUM Policy Version">
+                <header>
+                    <button name="action_submit_for_approval" type="object" string="Submit for Approval" class="btn-secondary" invisible="status != 'draft'"/>
+                    <button name="action_approve" type="object" string="Approve" class="btn-primary" invisible="status not in ('draft', 'pending_approval')"/>
+                    <button name="action_publish" type="object" string="Publish" class="btn-primary" invisible="status != 'approved'"/>
+                    <button name="action_rollback" type="object" string="Rollback" class="btn-danger" invisible="status != 'published'"/>
+                    <field name="status" widget="statusbar" statusbar_visible="draft,pending_approval,approved,published,rolled_back"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="environment"/>
+                            <field name="config_key"/>
+                            <field name="policy_name"/>
+                            <field name="version_number" readonly="1"/>
+                        </group>
+                        <group>
+                            <field name="checksum_sha256" readonly="1"/>
+                            <field name="approved_by_id" readonly="1"/>
+                            <field name="approved_at" readonly="1"/>
+                            <field name="published_at" readonly="1"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="change_reason"/>
+                        <field name="config_json" readonly="status == 'published'"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- SERUM Connector Test Views -->
+    <record id="view_polo_serum_connector_test_list" model="ir.ui.view">
+        <field name="name">polo.serum.connector.test.list</field>
+        <field name="model">polo.serum.connector.test</field>
+        <field name="arch" type="xml">
+            <list string="Connector Connection Tests">
+                <field name="tested_at"/>
+                <field name="environment"/>
+                <field name="connector_key"/>
+                <field name="passed"/>
+                <field name="latency_ms"/>
+                <field name="tested_by_id"/>
+                <field name="summary"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_serum_connector_test_form" model="ir.ui.view">
+        <field name="name">polo.serum.connector.test.form</field>
+        <field name="model">polo.serum.connector.test</field>
+        <field name="arch" type="xml">
+            <form string="Connector Connection Test">
+                <sheet>
+                    <group>
+                        <field name="connector_key"/>
+                        <field name="environment"/>
+                        <field name="passed"/>
+                        <field name="tested_at"/>
+                        <field name="latency_ms"/>
+                        <field name="tested_by_id"/>
+                    </group>
+                    <field name="summary"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- AI Invocation Audit Views -->
+    <record id="view_polo_ai_invocation_list" model="ir.ui.view">
+        <field name="name">polo.ai.invocation.list</field>
+        <field name="model">polo.ai.invocation</field>
+        <field name="arch" type="xml">
+            <list string="AI Invocations (EU AI Act Art. 50)" create="false" edit="false" delete="false">
+                <field name="invoked_at"/>
+                <field name="provider"/>
+                <field name="model_name"/>
+                <field name="feature_key"/>
+                <field name="user_id"/>
+                <field name="tokens_in"/>
+                <field name="tokens_out"/>
+                <field name="latency_ms"/>
+                <field name="cost_micros"/>
+                <field name="status" widget="badge" decoration-success="status == 'success'" decoration-danger="status in ('error', 'blocked', 'timeout')"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_ai_invocation_form" model="ir.ui.view">
+        <field name="name">polo.ai.invocation.form</field>
+        <field name="model">polo.ai.invocation</field>
+        <field name="arch" type="xml">
+            <form string="AI Invocation Log" create="false" edit="false" delete="false">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="invoked_at"/>
+                            <field name="provider"/>
+                            <field name="model_name"/>
+                            <field name="feature_key"/>
+                            <field name="user_id"/>
+                            <field name="status"/>
+                        </group>
+                        <group>
+                            <field name="tokens_in"/>
+                            <field name="tokens_out"/>
+                            <field name="latency_ms"/>
+                            <field name="cost_micros"/>
+                            <field name="prompt_sha256"/>
+                            <field name="response_sha256"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="prompt_preview_scrubbed"/>
+                        <field name="error_message"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- AI Assistant Session Views -->
+    <record id="view_polo_ai_assistant_session_list" model="ir.ui.view">
+        <field name="name">polo.ai.assistant.session.list</field>
+        <field name="model">polo.ai.assistant.session</field>
+        <field name="arch" type="xml">
+            <list string="AI Assistant Sessions">
+                <field name="user_id"/>
+                <field name="kind" widget="badge"/>
+                <field name="model_name"/>
+                <field name="tokens_in"/>
+                <field name="tokens_out"/>
+                <field name="cost_micros"/>
+                <field name="rating"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_ai_assistant_session_form" model="ir.ui.view">
+        <field name="name">polo.ai.assistant.session.form</field>
+        <field name="model">polo.ai.assistant.session</field>
+        <field name="arch" type="xml">
+            <form string="AI Assistant Session">
+                <sheet>
+                    <group>
+                        <field name="user_id"/>
+                        <field name="kind"/>
+                        <field name="model_name"/>
+                        <field name="entity_model"/>
+                        <field name="entity_res_id"/>
+                        <field name="cost_micros"/>
+                        <field name="rating"/>
+                    </group>
+                    <group>
+                        <field name="prompt"/>
+                        <field name="response"/>
+                        <field name="feedback_comment"/>
+                    </group>
+                    <notebook>
+                        <page string="Feedback Entries">
+                            <field name="feedback_ids">
+                                <list>
+                                    <field name="user_id"/>
+                                    <field name="action_type" widget="badge"/>
+                                    <field name="rating"/>
+                                    <field name="comment"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_ai_assistant_feedback_list" model="ir.ui.view">
+        <field name="name">polo.ai.assistant.feedback.list</field>
+        <field name="model">polo.ai.assistant.feedback</field>
+        <field name="arch" type="xml">
+            <list string="AI Assistant Feedback">
+                <field name="session_id"/>
+                <field name="user_id"/>
+                <field name="action_type" widget="badge"/>
+                <field name="rating"/>
+                <field name="comment"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_ai_assistant_feedback_form" model="ir.ui.view">
+        <field name="name">polo.ai.assistant.feedback.form</field>
+        <field name="model">polo.ai.assistant.feedback</field>
+        <field name="arch" type="xml">
+            <form string="AI Assistant Feedback">
+                <sheet>
+                    <group>
+                        <field name="session_id"/>
+                        <field name="user_id"/>
+                        <field name="action_type"/>
+                        <field name="rating"/>
+                        <field name="comment"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Multi-Agent Crew Views -->
+    <record id="view_polo_crew_list" model="ir.ui.view">
+        <field name="name">polo.crew.list</field>
+        <field name="model">polo.crew</field>
+        <field name="arch" type="xml">
+            <list string="Multi-Agent Crews">
+                <field name="name"/>
+                <field name="process"/>
+                <field name="manager_agent_id"/>
+                <field name="standard_key"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_crew_form" model="ir.ui.view">
+        <field name="name">polo.crew.form</field>
+        <field name="model">polo.crew</field>
+        <field name="arch" type="xml">
+            <form string="Multi-Agent Crew">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="process"/>
+                        <field name="manager_agent_id"/>
+                        <field name="standard_key"/>
+                        <field name="description"/>
+                    </group>
+                    <notebook>
+                        <page string="Tasks">
+                            <field name="task_ids">
+                                <list editable="bottom">
+                                    <field name="sequence" widget="handle"/>
+                                    <field name="task_key"/>
+                                    <field name="agent_id"/>
+                                    <field name="description"/>
+                                    <field name="expected_output"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="Runs">
+                            <field name="run_ids">
+                                <list>
+                                    <field name="started_at"/>
+                                    <field name="started_by_id"/>
+                                    <field name="status" widget="badge"/>
+                                    <field name="completed_at"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_crew_agent_list" model="ir.ui.view">
+        <field name="name">polo.crew.agent.list</field>
+        <field name="model">polo.crew.agent</field>
+        <field name="arch" type="xml">
+            <list string="Crew Agents">
+                <field name="agent_key"/>
+                <field name="role"/>
+                <field name="is_standard"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_crew_agent_form" model="ir.ui.view">
+        <field name="name">polo.crew.agent.form</field>
+        <field name="model">polo.crew.agent</field>
+        <field name="arch" type="xml">
+            <form string="Crew Agent">
+                <sheet>
+                    <group>
+                        <field name="agent_key"/>
+                        <field name="role"/>
+                        <field name="is_standard"/>
+                        <field name="goal"/>
+                        <field name="backstory"/>
+                        <field name="tools_json"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_crew_run_list" model="ir.ui.view">
+        <field name="name">polo.crew.run.list</field>
+        <field name="model">polo.crew.run</field>
+        <field name="arch" type="xml">
+            <list string="Crew Runs">
+                <field name="started_at"/>
+                <field name="crew_id"/>
+                <field name="started_by_id"/>
+                <field name="status" widget="badge" decoration-success="status == 'completed'" decoration-warning="status in ('queued', 'running', 'awaiting_approval')" decoration-danger="status == 'failed'"/>
+                <field name="heartbeat_at"/>
+                <field name="completed_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_crew_run_form" model="ir.ui.view">
+        <field name="name">polo.crew.run.form</field>
+        <field name="model">polo.crew.run</field>
+        <field name="arch" type="xml">
+            <form string="Crew Run">
+                <sheet>
+                    <group>
+                        <field name="crew_id"/>
+                        <field name="started_by_id"/>
+                        <field name="status"/>
+                        <field name="started_at"/>
+                        <field name="heartbeat_at"/>
+                        <field name="completed_at"/>
+                    </group>
+                    <group>
+                        <field name="inputs_json"/>
+                        <field name="final_output"/>
+                        <field name="results_json"/>
+                        <field name="error"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Actions -->
+    <record id="action_polo_serum_config_version" model="ir.actions.act_window">
+        <field name="name">SERUM Policy Versions</field>
+        <field name="res_model">polo.serum.config.version</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_serum_connector_test" model="ir.actions.act_window">
+        <field name="name">Connector Test Evidence</field>
+        <field name="res_model">polo.serum.connector.test</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_ai_invocation" model="ir.actions.act_window">
+        <field name="name">AI Invocations (EU AI Act)</field>
+        <field name="res_model">polo.ai.invocation</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_ai_assistant_session" model="ir.actions.act_window">
+        <field name="name">AI Assistant Sessions</field>
+        <field name="res_model">polo.ai.assistant.session</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_ai_assistant_feedback" model="ir.actions.act_window">
+        <field name="name">AI Assistant Feedback</field>
+        <field name="res_model">polo.ai.assistant.feedback</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_crew" model="ir.actions.act_window">
+        <field name="name">Multi-Agent Crews</field>
+        <field name="res_model">polo.crew</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_crew_agent" model="ir.actions.act_window">
+        <field name="name">Crew Agents</field>
+        <field name="res_model">polo.crew.agent</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_crew_run" model="ir.actions.act_window">
+        <field name="name">Crew Runs</field>
+        <field name="res_model">polo.crew.run</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

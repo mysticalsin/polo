@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <menuitem id="menu_polo_account_intel_root"
+              name="Account Intel 360°"
+              parent="polo_core.menu_polo_root"
+              sequence="40"
+              groups="polo_core.group_polo_viewer"/>
+
+    <menuitem id="menu_polo_buying_signals"
+              name="Buying Signals"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_buying_signal"
+              sequence="10"/>
+
+    <menuitem id="menu_polo_ai_insights"
+              name="AI Insights Queue"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_ai_insight"
+              sequence="20"/>
+
+    <menuitem id="menu_polo_contracts"
+              name="Contract Agreements"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_contract_agreement"
+              sequence="30"/>
+
+    <menuitem id="menu_polo_governance_meetings"
+              name="Governance Meetings"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_governance_meeting"
+              sequence="40"/>
+
+    <menuitem id="menu_polo_cross_sell"
+              name="Cross-Sell Whitespace"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_cross_sell"
+              sequence="50"/>
+
+    <menuitem id="menu_polo_enrichments"
+              name="Account Enrichments"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_account_enrichment"
+              sequence="60"/>
+
+    <menuitem id="menu_polo_field_overrides"
+              name="Field Overrides"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_company_field_override"
+              sequence="70"/>
+
+    <menuitem id="menu_polo_tech_stack"
+              name="Technology Stack"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_tech_stack"
+              sequence="80"/>
+
+    <menuitem id="menu_polo_solutions"
+              name="Account Solutions"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_account_solution"
+              sequence="85"/>
+
+    <menuitem id="menu_polo_products"
+              name="Account Products"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_account_product"
+              sequence="88"/>
+
+    <menuitem id="menu_polo_sector_metrics"
+              name="Sector Metrics"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_sector_metric"
+              sequence="90"/>
+
+    <menuitem id="menu_polo_sales_toolkits"
+              name="Sales Toolkits"
+              parent="menu_polo_account_intel_root"
+              action="action_polo_sales_toolkit"
+              sequence="100"/>
+</odoo>

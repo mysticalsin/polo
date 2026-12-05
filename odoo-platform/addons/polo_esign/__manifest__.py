@@ -1,0 +1,25 @@
+{
+    'name': 'Polo Document Templates & E-Signature',
+    'version': '18.0.1.0.0',
+    'category': 'Sales/CRM',
+    'summary': 'Immutable versioned document templates, native QWeb PDF rendering (no Chromium), internal & configurable DocuSign e-signatures, immutable audit events, and automated mail reminders',
+    'author': 'Polo PreSales',
+    'website': 'https://polo.presales.local',
+    'license': 'LGPL-3',
+    'depends': [
+        'polo_core',
+        'polo_bid',
+        'portal',
+    ],
+    'data': [
+        'security/ir.model.access.csv',
+        'security/security_rules.xml',
+        'data/ir_cron_data.xml',
+        'report/polo_esign_report.xml',
+        'views/esign_views.xml',
+        'views/menus.xml',
+    ],
+    'installable': True,
+    'application': False,
+    'auto_install': False,
+}

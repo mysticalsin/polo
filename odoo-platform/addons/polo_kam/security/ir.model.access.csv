@@ -1,0 +1,13 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_polo_kam_consultant_viewer,polo.kam.consultant viewer,model_polo_kam_consultant,polo_core.group_polo_viewer,1,0,0,0
+access_polo_kam_consultant_kam,polo.kam.consultant kam,model_polo_kam_consultant,polo_core.group_polo_kam,1,1,1,1
+access_polo_kam_session_viewer,polo.kam.session viewer,model_polo_kam_session,polo_core.group_polo_viewer,1,0,0,0
+access_polo_kam_session_kam,polo.kam.session kam,model_polo_kam_session,polo_core.group_polo_kam,1,1,1,1
+access_polo_kam_session_draft_viewer,polo.kam.session.draft viewer,model_polo_kam_session_draft,polo_core.group_polo_viewer,1,0,0,0
+access_polo_kam_session_draft_kam,polo.kam.session.draft kam,model_polo_kam_session_draft,polo_core.group_polo_kam,1,1,1,1
+access_polo_kam_initiative_viewer,polo.kam.initiative viewer,model_polo_kam_initiative,polo_core.group_polo_viewer,1,0,0,0
+access_polo_kam_initiative_kam,polo.kam.initiative kam,model_polo_kam_initiative,polo_core.group_polo_kam,1,1,1,1
+access_polo_kam_handoff_viewer,polo.kam.handoff viewer,model_polo_kam_handoff,polo_core.group_polo_viewer,1,0,0,0
+access_polo_kam_handoff_kam,polo.kam.handoff kam,model_polo_kam_handoff,polo_core.group_polo_kam,1,1,1,1
+access_polo_kam_prospection_viewer,polo.kam.prospection viewer,model_polo_kam_prospection,polo_core.group_polo_viewer,1,0,0,0
+access_polo_kam_prospection_kam,polo.kam.prospection kam,model_polo_kam_prospection,polo_core.group_polo_kam,1,1,1,1

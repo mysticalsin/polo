@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_polo_presales_config_settings_form" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.inherit.polo.presales</field>
+        <field name="model">res.config.settings</field>
+        <field name="priority" eval="25"/>
+        <field name="inherit_id" ref="base.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <app
+                    data-string="Polo 360° (PreSales · GAM · KAM)"
+                    string="Polo 360° (PreSales · GAM · KAM)"
+                    name="polo_presales"
+                    groups="polo_core.group_polo_admin">
+                    <block title="Plug-and-Play Zero-Sidecar Runtime" name="polo_plug_and_play_block">
+                        <setting
+                            id="polo_mcp_enabled_setting"
+                            string="Native Odoo 34-Tool MCP Server"
+                            help="Expose POST /polo/mcp directly from Odoo 18 with Bearer API key auth and non-hierarchical scopes (read, write, kam).">
+                            <field name="polo_mcp_enabled"/>
+                            <div class="mt8 text-muted">
+                                Endpoint: <code>POST /polo/mcp</code> (JSON-RPC 2.0 · Protocol <code>2025-06-18</code> · 34 Canonical Tools)
+                            </div>
+                        </setting>
+                        <setting
+                            id="polo_health_check_setting"
+                            string="Runtime Mode &amp; Diagnostics"
+                            help="Verify Standalone Zero-Sidecar vs Optional External Acceleration status.">
+                            <button
+                                name="action_polo_health_check"
+                                type="object"
+                                string="Run Polo Health Check"
+                                class="btn btn-primary"/>
+                            <div class="mt8 text-muted">
+                                Runs 100% natively in Odoo when external sidecar URLs are empty.
+                            </div>
+                        </setting>
+                    </block>
+
+                    <block title="MemOS &amp; Optional Hindsight Memory" name="polo_hindsight_block">
+                        <setting
+                            id="polo_hindsight_url_setting"
+                            string="Hindsight REST v1 URL (Optional)"
+                            help="Leave blank to store and recall memories 100% offline inside Odoo polo.memos.* tables.">
+                            <field name="polo_hindsight_url" placeholder="https://hindsight.internal:8888"/>
+                        </setting>
+                        <setting
+                            id="polo_hindsight_key_setting"
+                            string="Hindsight API Key (Optional)"
+                            help="Bearer token used when Hindsight URL is configured.">
+                            <field name="polo_hindsight_api_key" password="True" placeholder="hs_live_..."/>
+                        </setting>
+                    </block>
+
+                    <block title="Optional External Sidecar Acceleration" name="polo_acceleration_block">
+                        <setting
+                            id="polo_engine_url_setting"
+                            string="Rust polo-engine URL (Optional)"
+                            help="Optional high-throughput ADR-0004 &amp; PII sidecar. Leave blank to use the built-in pure-Python engine.">
+                            <field name="polo_engine_url" placeholder="http://polo-engine:8090"/>
+                        </setting>
+                        <setting
+                            id="polo_ai_url_setting"
+                            string="Python polo-ai URL (Optional)"
+                            help="Optional multi-agent LLM orchestration sidecar. Leave blank for zero-sidecar standalone mode.">
+                            <field name="polo_ai_url" placeholder="http://polo-ai:8000"/>
+                        </setting>
+                    </block>
+
+                    <block title="E-Signature &amp; Customer Success Security" name="polo_public_security_block">
+                        <setting
+                            id="polo_docusign_host_setting"
+                            string="DocuSign Auth Host"
+                            help="Explicit DocuSign OAuth host (e.g. account.docusign.com). Synchronized with polo_esign.">
+                            <field name="polo_docusign_auth_host" placeholder="account.docusign.com"/>
+                        </setting>
+                        <setting
+                            id="polo_nps_secret_setting"
+                            string="NPS HMAC Token Secret"
+                            help="High-entropy secret (&gt;= 32 chars) for fail-closed HMAC verification on /polo/nps/&lt;token&gt;. Synchronized with polo_cs.">
+                            <field name="polo_nps_token_secret" password="True" placeholder="Minimum 32 high-entropy characters"/>
+                        </setting>
+                    </block>
+                </app>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="action_polo_presales_config_settings" model="ir.actions.act_window">
+        <field name="name">Polo 360° (PreSales · GAM · KAM) Settings</field>
+        <field name="res_model">res.config.settings</field>
+        <field name="view_mode">form</field>
+        <field name="target">inline</field>
+        <field name="context">{'module': 'polo_presales', 'bin_size': False}</field>
+    </record>
+</odoo>

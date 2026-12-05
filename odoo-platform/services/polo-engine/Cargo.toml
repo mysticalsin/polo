@@ -1,0 +1,51 @@
+[package]
+name = "polo-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "LGPL-3.0-or-later"
+description = "High-performance Rust engine for Polo PreSales on Odoo 18: ADR-0004 Noisy-OR evidence scoring, HKDF+AES-256-GCM PII encryption, Yjs CRDT compaction, RFP chunking & pre-LLM PII scanning."
+
+[lib]
+name = "polo_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "polo-engine"
+path = "src/main.rs"
+
+[[bin]]
+name = "polo-bench"
+path = "src/bin/polo_bench.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+axum = "0.8"
+base64 = "0.22"
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
+rand = "0.8"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tower-http = { version = "0.6", features = ["limit", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+unicode-general-category = "1"
+unicode-normalization = "0.1"
+yrs = "0.25"
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

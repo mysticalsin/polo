@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="rule_polo_kam_consultant_company" model="ir.rule">
+            <field name="name">Polo KAM Consultant: multi-company</field>
+            <field name="model_id" ref="model_polo_kam_consultant"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_kam_session_company" model="ir.rule">
+            <field name="name">Polo KAM Session: multi-company</field>
+            <field name="model_id" ref="model_polo_kam_session"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_kam_session_draft_company" model="ir.rule">
+            <field name="name">Polo KAM Session Draft: multi-company</field>
+            <field name="model_id" ref="model_polo_kam_session_draft"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_kam_initiative_company" model="ir.rule">
+            <field name="name">Polo KAM Initiative: multi-company</field>
+            <field name="model_id" ref="model_polo_kam_initiative"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_kam_handoff_company" model="ir.rule">
+            <field name="name">Polo KAM Handoff: multi-company</field>
+            <field name="model_id" ref="model_polo_kam_handoff"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_kam_prospection_company" model="ir.rule">
+            <field name="name">Polo KAM Prospection: multi-company</field>
+            <field name="model_id" ref="model_polo_kam_prospection"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+    </data>
+</odoo>

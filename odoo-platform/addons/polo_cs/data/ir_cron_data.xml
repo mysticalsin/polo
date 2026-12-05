@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="ir_cron_polo_cs_health_scores" model="ir.cron">
+            <field name="name">Polo CS: Nightly Health Score Calculation</field>
+            <field name="model_id" ref="model_polo_cs_health_score"/>
+            <field name="state">code</field>
+            <field name="code">model.cron_compute_health_scores()</field>
+            <field name="interval_number">1</field>
+            <field name="interval_type">days</field>
+            <field name="active" eval="True"/>
+        </record>
+
+        <record id="ir_cron_polo_cs_churn_detection" model="ir.cron">
+            <field name="name">Polo CS: Nightly Churn Signal Detection</field>
+            <field name="model_id" ref="model_polo_cs_churn_signal"/>
+            <field name="state">code</field>
+            <field name="code">model.cron_detect_churn_signals()</field>
+            <field name="interval_number">1</field>
+            <field name="interval_type">days</field>
+            <field name="active" eval="True"/>
+        </record>
+
+        <record id="ir_cron_polo_cs_renewal_opportunities" model="ir.cron">
+            <field name="name">Polo CS: Auto-Create Renewal Opportunities (90/60/30d)</field>
+            <field name="model_id" ref="model_polo_cs_renewal"/>
+            <field name="state">code</field>
+            <field name="code">model.cron_create_renewal_opportunities()</field>
+            <field name="interval_number">1</field>
+            <field name="interval_type">days</field>
+            <field name="active" eval="True"/>
+        </record>
+
+        <record id="ir_cron_polo_cs_expansion_scan" model="ir.cron">
+            <field name="name">Polo CS: Weekly Expansion Opportunity Scan</field>
+            <field name="model_id" ref="model_polo_cs_expansion"/>
+            <field name="state">code</field>
+            <field name="code">model.cron_weekly_expansion_scan()</field>
+            <field name="interval_number">7</field>
+            <field name="interval_type">days</field>
+            <field name="active" eval="True"/>
+        </record>
+    </data>
+</odoo>

@@ -1,0 +1,479 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- res.company inherited form view -->
+    <record id="view_company_form_polo" model="ir.ui.view">
+        <field name="name">res.company.form.polo</field>
+        <field name="model">res.company</field>
+        <field name="inherit_id" ref="base.view_company_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//notebook" position="inside">
+                <page string="Polo PreSales" name="polo_presales">
+                    <group>
+                        <group string="Identity &amp; Tenancy">
+                            <field name="legacy_uuid" readonly="1"/>
+                            <field name="slug"/>
+                            <field name="clerk_org_id"/>
+                            <field name="ms_tenant_id"/>
+                            <field name="ms_sso_method"/>
+                        </group>
+                        <group string="Governance &amp; Feature Flags">
+                            <field name="serum_environment"/>
+                            <field name="q2c_enabled"/>
+                            <field name="pii_encryption_enabled"/>
+                            <field name="revenue_block_enabled"/>
+                        </group>
+                    </group>
+                </page>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- res.users inherited form view -->
+    <record id="view_users_form_polo" model="ir.ui.view">
+        <field name="name">res.users.form.polo</field>
+        <field name="model">res.users</field>
+        <field name="inherit_id" ref="base.view_users_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//notebook" position="inside">
+                <page string="Polo PreSales RBAC" name="polo_rbac">
+                    <group>
+                        <group>
+                            <field name="legacy_uuid" readonly="1"/>
+                            <field name="clerk_user_id"/>
+                            <field name="polo_role_code"/>
+                        </group>
+                        <group>
+                            <field name="ms_email"/>
+                            <field name="ms_connected_at" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="polo_rbac_role_ids" widget="many2many_tags"/>
+                </page>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Access Groups -->
+    <record id="view_polo_access_group_list" model="ir.ui.view">
+        <field name="name">polo.access.group.list</field>
+        <field name="model">polo.access.group</field>
+        <field name="arch" type="xml">
+            <list string="Country Access Groups">
+                <field name="name"/>
+                <field name="scope_all"/>
+                <field name="scope_countries" widget="many2many_tags"/>
+                <field name="member_ids" widget="many2many_tags"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_access_group_form" model="ir.ui.view">
+        <field name="name">polo.access.group.form</field>
+        <field name="model">polo.access.group</field>
+        <field name="arch" type="xml">
+            <form string="Country Access Group">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="name"/>
+                            <field name="scope_all"/>
+                            <field name="scope_countries" widget="many2many_tags" invisible="scope_all"/>
+                        </group>
+                        <group>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                            <field name="legacy_uuid" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="description" placeholder="Describe the country visibility scope..."/>
+                    <notebook>
+                        <page string="Members">
+                            <field name="member_ids"/>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_access_group" model="ir.actions.act_window">
+        <field name="name">Country Access Groups</field>
+        <field name="res_model">polo.access.group</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- RBAC Roles & Permissions -->
+    <record id="view_polo_rbac_role_list" model="ir.ui.view">
+        <field name="name">polo.rbac.role.list</field>
+        <field name="model">polo.rbac.role</field>
+        <field name="arch" type="xml">
+            <list string="RBAC Roles">
+                <field name="name"/>
+                <field name="code"/>
+                <field name="is_system"/>
+                <field name="odoo_group_id"/>
+                <field name="legacy_aliases"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_rbac_role_form" model="ir.ui.view">
+        <field name="name">polo.rbac.role.form</field>
+        <field name="model">polo.rbac.role</field>
+        <field name="arch" type="xml">
+            <form string="RBAC Role">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="name"/>
+                            <field name="code"/>
+                            <field name="is_system" readonly="1"/>
+                            <field name="legacy_aliases"/>
+                        </group>
+                        <group>
+                            <field name="odoo_group_id"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                            <field name="legacy_uuid" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="description"/>
+                    <notebook>
+                        <page string="Permissions">
+                            <field name="permission_ids"/>
+                        </page>
+                        <page string="Assigned Users">
+                            <field name="user_ids"/>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_rbac_role" model="ir.actions.act_window">
+        <field name="name">RBAC Roles</field>
+        <field name="res_model">polo.rbac.role</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Immutable Audit Log -->
+    <record id="view_polo_audit_log_list" model="ir.ui.view">
+        <field name="name">polo.audit.log.list</field>
+        <field name="model">polo.audit.log</field>
+        <field name="arch" type="xml">
+            <list string="Immutable Audit Log" create="0" edit="0" delete="0">
+                <field name="occurred_at"/>
+                <field name="action"/>
+                <field name="model_name"/>
+                <field name="res_id"/>
+                <field name="actor_user_id"/>
+                <field name="actor_ref"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_audit_log_form" model="ir.ui.view">
+        <field name="name">polo.audit.log.form</field>
+        <field name="model">polo.audit.log</field>
+        <field name="arch" type="xml">
+            <form string="Audit Log Entry" create="0" edit="0" delete="0">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="occurred_at" readonly="1"/>
+                            <field name="action" readonly="1"/>
+                            <field name="model_name" readonly="1"/>
+                            <field name="res_id" readonly="1"/>
+                            <field name="legacy_uuid" readonly="1"/>
+                        </group>
+                        <group>
+                            <field name="actor_user_id" readonly="1"/>
+                            <field name="actor_ref" readonly="1"/>
+                            <field name="ip_address" readonly="1"/>
+                            <field name="entry_uuid" readonly="1"/>
+                            <field name="company_id" readonly="1" groups="base.group_multi_company"/>
+                        </group>
+                    </group>
+                    <field name="payload_json" readonly="1"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_audit_log" model="ir.actions.act_window">
+        <field name="name">Audit Log</field>
+        <field name="res_model">polo.audit.log</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- API Keys -->
+    <record id="view_polo_api_key_list" model="ir.ui.view">
+        <field name="name">polo.api.key.list</field>
+        <field name="model">polo.api.key</field>
+        <field name="arch" type="xml">
+            <list string="API Keys" create="0">
+                <field name="name"/>
+                <field name="key_prefix"/>
+                <field name="created_by_id"/>
+                <field name="last_used_at"/>
+                <field name="expires_at"/>
+                <field name="revoked_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_api_key_form" model="ir.ui.view">
+        <field name="name">polo.api.key.form</field>
+        <field name="model">polo.api.key</field>
+        <field name="arch" type="xml">
+            <form string="API Key" create="0">
+                <header>
+                    <button name="action_revoke" type="object" string="Revoke Key" class="btn-danger" invisible="revoked_at"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="name" readonly="1"/>
+                            <field name="key_prefix" readonly="1"/>
+                            <field name="created_by_id" readonly="1"/>
+                        </group>
+                        <group>
+                            <field name="expires_at" readonly="1"/>
+                            <field name="last_used_at" readonly="1"/>
+                            <field name="revoked_at" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="scopes_json" readonly="1"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_api_key" model="ir.actions.act_window">
+        <field name="name">API Keys</field>
+        <field name="res_model">polo.api.key</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Territories & Routing -->
+    <record id="view_polo_territory_list" model="ir.ui.view">
+        <field name="name">polo.territory.list</field>
+        <field name="model">polo.territory</field>
+        <field name="arch" type="xml">
+            <list string="Territories">
+                <field name="name"/>
+                <field name="region"/>
+                <field name="owner_id"/>
+                <field name="country_ids" widget="many2many_tags"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_territory_form" model="ir.ui.view">
+        <field name="name">polo.territory.form</field>
+        <field name="model">polo.territory</field>
+        <field name="arch" type="xml">
+            <form string="Territory">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="region"/>
+                        <field name="owner_id"/>
+                        <field name="country_ids" widget="many2many_tags"/>
+                        <field name="postal_codes_json"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_territory" model="ir.actions.act_window">
+        <field name="name">Territories</field>
+        <field name="res_model">polo.territory</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Custom Fields & Custom Objects -->
+    <record id="view_polo_custom_field_list" model="ir.ui.view">
+        <field name="name">polo.custom.field.list</field>
+        <field name="model">polo.custom.field</field>
+        <field name="arch" type="xml">
+            <list string="Custom Fields">
+                <field name="entity_type"/>
+                <field name="field_key"/>
+                <field name="label"/>
+                <field name="field_type"/>
+                <field name="is_required"/>
+                <field name="sequence"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_custom_field" model="ir.actions.act_window">
+        <field name="name">Custom Fields</field>
+        <field name="res_model">polo.custom.field</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="view_polo_custom_object_list" model="ir.ui.view">
+        <field name="name">polo.custom.object.list</field>
+        <field name="model">polo.custom.object</field>
+        <field name="arch" type="xml">
+            <list string="Custom Objects">
+                <field name="object_key"/>
+                <field name="label_singular"/>
+                <field name="label_plural"/>
+                <field name="color"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_custom_object" model="ir.actions.act_window">
+        <field name="name">Custom Objects</field>
+        <field name="res_model">polo.custom.object</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Analytics Reports & Dashboards -->
+    <record id="view_polo_analytics_report_list" model="ir.ui.view">
+        <field name="name">polo.analytics.report.list</field>
+        <field name="model">polo.analytics.report</field>
+        <field name="arch" type="xml">
+            <list string="Analytics Reports">
+                <field name="name"/>
+                <field name="chart_type"/>
+                <field name="owner_id"/>
+                <field name="schedule_cron"/>
+                <field name="last_run_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_analytics_report_form" model="ir.ui.view">
+        <field name="name">polo.analytics.report.form</field>
+        <field name="model">polo.analytics.report</field>
+        <field name="arch" type="xml">
+            <form string="Analytics Report">
+                <header>
+                    <button name="action_run_report" type="object" string="Run Now" class="btn-primary"/>
+                </header>
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="chart_type"/>
+                        <field name="owner_id"/>
+                        <field name="schedule_cron"/>
+                        <field name="last_run_at" readonly="1"/>
+                    </group>
+                    <field name="description"/>
+                    <field name="query_json"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_analytics_report" model="ir.actions.act_window">
+        <field name="name">Analytics Reports</field>
+        <field name="res_model">polo.analytics.report</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="view_polo_analytics_dashboard_list" model="ir.ui.view">
+        <field name="name">polo.analytics.dashboard.list</field>
+        <field name="model">polo.analytics.dashboard</field>
+        <field name="arch" type="xml">
+            <list string="Analytics Dashboards">
+                <field name="name"/>
+                <field name="owner_id"/>
+                <field name="is_shared"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_analytics_dashboard" model="ir.actions.act_window">
+        <field name="name">Analytics Dashboards</field>
+        <field name="res_model">polo.analytics.dashboard</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- GDPR Exports & Erasure Logs -->
+    <record id="view_polo_gdpr_export_list" model="ir.ui.view">
+        <field name="name">polo.gdpr.export.list</field>
+        <field name="model">polo.gdpr.export</field>
+        <field name="arch" type="xml">
+            <list string="GDPR Art. 20 Tenant Exports">
+                <field name="create_date"/>
+                <field name="requested_by_id"/>
+                <field name="status"/>
+                <field name="size_bytes"/>
+                <field name="completed_at"/>
+                <field name="expires_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_gdpr_export" model="ir.actions.act_window">
+        <field name="name">GDPR Tenant Exports</field>
+        <field name="res_model">polo.gdpr.export</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="view_polo_gdpr_erasure_log_list" model="ir.ui.view">
+        <field name="name">polo.gdpr.erasure.log.list</field>
+        <field name="model">polo.gdpr.erasure.log</field>
+        <field name="arch" type="xml">
+            <list string="GDPR Art. 17 Erasure Log" create="0" edit="0" delete="0">
+                <field name="executed_at"/>
+                <field name="requested_by_id"/>
+                <field name="subject_email_sha256"/>
+                <field name="total_records_erased"/>
+                <field name="reason"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_gdpr_erasure_log" model="ir.actions.act_window">
+        <field name="name">GDPR Erasure Log</field>
+        <field name="res_model">polo.gdpr.erasure.log</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Org Settings -->
+    <record id="view_polo_org_settings_list" model="ir.ui.view">
+        <field name="name">polo.org.settings.list</field>
+        <field name="model">polo.org.settings</field>
+        <field name="arch" type="xml">
+            <list string="Organization Settings">
+                <field name="company_id"/>
+                <field name="default_currency_id"/>
+                <field name="timezone"/>
+                <field name="ai_cost_cap_daily_micros"/>
+                <field name="fx_last_sync_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_org_settings" model="ir.actions.act_window">
+        <field name="name">Organization Settings</field>
+        <field name="res_model">polo.org.settings</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Menu Items wired to actions -->
+    <menuitem id="menu_polo_analytics_reports" name="Reports" parent="polo_core.menu_polo_analytics_section" action="action_polo_analytics_report" sequence="10"/>
+    <menuitem id="menu_polo_analytics_dashboards" name="Dashboards" parent="polo_core.menu_polo_analytics_section" action="action_polo_analytics_dashboard" sequence="20"/>
+
+    <menuitem id="menu_polo_org_settings" name="Org Settings" parent="polo_core.menu_polo_governance_section" action="action_polo_org_settings" sequence="10" groups="polo_core.group_polo_admin"/>
+    <menuitem id="menu_polo_rbac_roles" name="RBAC Roles" parent="polo_core.menu_polo_governance_section" action="action_polo_rbac_role" sequence="20" groups="polo_core.group_polo_admin"/>
+    <menuitem id="menu_polo_access_groups" name="Access Groups" parent="polo_core.menu_polo_governance_section" action="action_polo_access_group" sequence="25" groups="polo_core.group_polo_admin"/>
+    <menuitem id="menu_polo_territories" name="Territories" parent="polo_core.menu_polo_governance_section" action="action_polo_territory" sequence="30"/>
+    <menuitem id="menu_polo_api_keys" name="API Keys" parent="polo_core.menu_polo_governance_section" action="action_polo_api_key" sequence="35" groups="polo_core.group_polo_admin"/>
+    <menuitem id="menu_polo_audit_log" name="Audit Log" parent="polo_core.menu_polo_governance_section" action="action_polo_audit_log" sequence="50" groups="polo_core.group_polo_manager"/>
+
+    <menuitem id="menu_polo_custom_fields" name="Custom Fields" parent="polo_core.menu_polo_custom_schema_section" action="action_polo_custom_field" sequence="10"/>
+    <menuitem id="menu_polo_custom_objects" name="Custom Objects" parent="polo_core.menu_polo_custom_schema_section" action="action_polo_custom_object" sequence="20"/>
+
+    <menuitem id="menu_polo_gdpr_exports" name="Tenant Exports (Art. 20)" parent="polo_core.menu_polo_gdpr_section" action="action_polo_gdpr_export" sequence="10"/>
+    <menuitem id="menu_polo_gdpr_erasures" name="Subject Erasures (Art. 17)" parent="polo_core.menu_polo_gdpr_section" action="action_polo_gdpr_erasure_log" sequence="20"/>
+</odoo>

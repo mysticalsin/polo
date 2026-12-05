@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="rule_polo_serum_config_version_company" model="ir.rule">
+            <field name="name">Polo SERUM Config Version: multi-company</field>
+            <field name="model_id" ref="model_polo_serum_config_version"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_serum_connector_test_company" model="ir.rule">
+            <field name="name">Polo SERUM Connector Test: multi-company</field>
+            <field name="model_id" ref="model_polo_serum_connector_test"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_ai_invocation_company" model="ir.rule">
+            <field name="name">Polo AI Invocation: multi-company</field>
+            <field name="model_id" ref="model_polo_ai_invocation"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_ai_assistant_session_company" model="ir.rule">
+            <field name="name">Polo AI Assistant Session: multi-company</field>
+            <field name="model_id" ref="model_polo_ai_assistant_session"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_ai_assistant_feedback_company" model="ir.rule">
+            <field name="name">Polo AI Assistant Feedback: multi-company</field>
+            <field name="model_id" ref="model_polo_ai_assistant_feedback"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_crew_company" model="ir.rule">
+            <field name="name">Polo Crew: multi-company</field>
+            <field name="model_id" ref="model_polo_crew"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_crew_agent_company" model="ir.rule">
+            <field name="name">Polo Crew Agent: multi-company</field>
+            <field name="model_id" ref="model_polo_crew_agent"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_crew_task_company" model="ir.rule">
+            <field name="name">Polo Crew Task: multi-company</field>
+            <field name="model_id" ref="model_polo_crew_task"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_crew_run_company" model="ir.rule">
+            <field name="name">Polo Crew Run: multi-company</field>
+            <field name="model_id" ref="model_polo_crew_run"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+    </data>
+</odoo>

@@ -1,0 +1,132 @@
+@import 'tailwindcss';
+@import './styles/tokens.css';
+
+/* Tailwind v4 dark mode mapped to [data-theme="dark"] */
+@variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+@custom-variant pointer-coarse (@media (pointer: coarse));
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    margin: 0;
+    background-color: var(--surface-page);
+    color: var(--fg-primary);
+    font-family:
+      -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', Roboto,
+      Helvetica, Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  #root {
+    min-height: 100%;
+  }
+
+  /* WCAG 2.2 AA focus-visible 2px high-contrast ring (>= 3:1) */
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+    box-shadow: var(--focus-ring);
+  }
+
+  /* Coarse pointer devices guarantee 44x44px minimum touch targets */
+  @media (pointer: coarse) {
+    button,
+    a[role='button'],
+    input[type='checkbox'],
+    input[type='radio'],
+    select {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+
+  /* Respect prefers-reduced-motion globally */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Compact utility surfaces backed by Polo CSS variables */
+.polo-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+}
+
+.polo-btn-primary {
+  background-color: var(--brand-primary);
+  color: var(--fg-on-brand);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+  transition: background-color 120ms ease, transform 80ms ease;
+}
+
+.polo-btn-primary:hover:not(:disabled) {
+  background-color: var(--brand-primary-hover);
+}
+
+.polo-btn-primary:active:not(:disabled) {
+  background-color: var(--brand-primary-press);
+}
+
+.polo-btn-primary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.polo-btn-secondary {
+  background-color: var(--surface-card);
+  color: var(--fg-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.polo-btn-secondary:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.polo-btn-secondary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.polo-input {
+  background-color: var(--surface-input);
+  color: var(--fg-primary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+}
+
+.polo-input::placeholder {
+  color: var(--fg-tertiary);
+}
+
+.polo-input:disabled {
+  background-color: var(--surface-sunken);
+  color: var(--fg-disabled);
+  cursor: not-allowed;
+}
+
+.polo-brand-text {
+  color: var(--brand-primary);
+}
+
+[data-theme='dark'] .polo-brand-text {
+  color: var(--brand-deep);
+}

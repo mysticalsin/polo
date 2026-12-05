@@ -1,0 +1,374 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Bid Workspaces -->
+    <record id="view_polo_bid_workspace_list" model="ir.ui.view">
+        <field name="name">polo.bid.workspace.list</field>
+        <field name="model">polo.bid.workspace</field>
+        <field name="arch" type="xml">
+            <list string="RFP Bid Workspaces">
+                <field name="name"/>
+                <field name="lead_id"/>
+                <field name="owner_id"/>
+                <field name="status"/>
+                <field name="has_tier_d_document"/>
+                <field name="create_date"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_bid_workspace_form" model="ir.ui.view">
+        <field name="name">polo.bid.workspace.form</field>
+        <field name="model">polo.bid.workspace</field>
+        <field name="arch" type="xml">
+            <form string="RFP Bid Workspace">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="name"/>
+                            <field name="lead_id"/>
+                            <field name="owner_id"/>
+                        </group>
+                        <group>
+                            <field name="status"/>
+                            <field name="has_tier_d_document" readonly="1"/>
+                            <field name="legacy_uuid" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="summary"/>
+                    <notebook>
+                        <page string="Documents &amp; NDA Tiers">
+                            <field name="document_ids">
+                                <list>
+                                    <field name="title"/>
+                                    <field name="document_type"/>
+                                    <field name="nda_tier"/>
+                                    <field name="status"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="RFP Orchestrations">
+                            <field name="orchestration_ids">
+                                <list>
+                                    <field name="rfp_request_id"/>
+                                    <field name="state"/>
+                                    <field name="current_phase"/>
+                                    <field name="approval_confirmed"/>
+                                    <field name="heartbeat_at"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="BidFacts (Propose-Only Ledger)">
+                            <field name="bid_fact_ids">
+                                <list>
+                                    <field name="band"/>
+                                    <field name="score_bps"/>
+                                    <field name="status"/>
+                                    <field name="verdict"/>
+                                    <field name="evidence_kinds_json"/>
+                                    <field name="claim"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_bid_workspace" model="ir.actions.act_window">
+        <field name="name">Bid Workspaces</field>
+        <field name="res_model">polo.bid.workspace</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Bid Documents -->
+    <record id="view_polo_bid_document_list" model="ir.ui.view">
+        <field name="name">polo.bid.document.list</field>
+        <field name="model">polo.bid.document</field>
+        <field name="arch" type="xml">
+            <list string="Bid Documents">
+                <field name="title"/>
+                <field name="workspace_id"/>
+                <field name="document_type"/>
+                <field name="nda_tier"/>
+                <field name="status"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_bid_document" model="ir.actions.act_window">
+        <field name="name">Bid Documents</field>
+        <field name="res_model">polo.bid.document</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- BidFact Ledger -->
+    <record id="view_polo_bid_fact_list" model="ir.ui.view">
+        <field name="name">polo.bid.fact.list</field>
+        <field name="model">polo.bid.fact</field>
+        <field name="arch" type="xml">
+            <list string="BidFact Ledger">
+                <field name="workspace_id"/>
+                <field name="band"/>
+                <field name="score_bps"/>
+                <field name="status"/>
+                <field name="verdict"/>
+                <field name="evidence_kinds_json"/>
+                <field name="produced_by_agent_key"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_bid_fact_form" model="ir.ui.view">
+        <field name="name">polo.bid.fact.form</field>
+        <field name="model">polo.bid.fact</field>
+        <field name="arch" type="xml">
+            <form string="BidFact (Immutable Claim)">
+                <header>
+                    <button name="accept_fact" type="object" string="Accept &amp; Apply" class="btn-primary" invisible="status != 'PROPOSED'"/>
+                    <button name="dismiss_fact" type="object" string="Dismiss (Terminal)" class="btn-danger" invisible="status != 'PROPOSED'"/>
+                    <field name="status" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="workspace_id" readonly="1"/>
+                            <field name="compliance_row_id" readonly="1"/>
+                            <field name="verdict" readonly="1"/>
+                            <field name="band" readonly="1"/>
+                            <field name="score_bps" readonly="1"/>
+                        </group>
+                        <group>
+                            <field name="produced_by_agent_key" readonly="1"/>
+                            <field name="value_hash" readonly="1"/>
+                            <field name="evidence_kinds_json" readonly="1"/>
+                            <field name="decided_by_id" readonly="1"/>
+                            <field name="decided_at" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="claim" readonly="1"/>
+                    <field name="rationale" readonly="1"/>
+                    <notebook>
+                        <page string="Verified Citations">
+                            <field name="citation_ids" readonly="1">
+                                <list>
+                                    <field name="page_start"/>
+                                    <field name="evidence_kind"/>
+                                    <field name="quote"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="Calibration Decisions">
+                            <field name="decision_ids" readonly="1">
+                                <list>
+                                    <field name="create_date"/>
+                                    <field name="decision"/>
+                                    <field name="decided_by_id"/>
+                                    <field name="evidence_kinds_json"/>
+                                    <field name="score_bps"/>
+                                    <field name="band"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_bid_fact" model="ir.actions.act_window">
+        <field name="name">BidFact Ledger</field>
+        <field name="res_model">polo.bid.fact</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Approval Gates -->
+    <record id="view_polo_approval_gate_list" model="ir.ui.view">
+        <field name="name">polo.approval.gate.list</field>
+        <field name="model">polo.approval.gate</field>
+        <field name="arch" type="xml">
+            <list string="Approval Gates">
+                <field name="gate_key"/>
+                <field name="workspace_id"/>
+                <field name="orchestration_id"/>
+                <field name="status"/>
+                <field name="approver_id"/>
+                <field name="decided_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_approval_gate_form" model="ir.ui.view">
+        <field name="name">polo.approval.gate.form</field>
+        <field name="model">polo.approval.gate</field>
+        <field name="arch" type="xml">
+            <form string="RFP Approval Gate">
+                <header>
+                    <button name="action_approve" type="object" string="Approve Gate" class="btn-primary" invisible="status != 'pending'"/>
+                    <button name="action_reject" type="object" string="Reject Gate" class="btn-danger" invisible="status != 'pending'"/>
+                    <field name="status" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <group>
+                        <field name="gate_key"/>
+                        <field name="workspace_id"/>
+                        <field name="orchestration_id"/>
+                        <field name="proposal_id"/>
+                        <field name="approver_id" readonly="1"/>
+                        <field name="decided_at" readonly="1"/>
+                    </group>
+                    <field name="decision_notes"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_approval_gate" model="ir.actions.act_window">
+        <field name="name">Approval Gates</field>
+        <field name="res_model">polo.approval.gate</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Proposals -->
+    <record id="view_polo_proposal_list" model="ir.ui.view">
+        <field name="name">polo.proposal.list</field>
+        <field name="model">polo.proposal</field>
+        <field name="arch" type="xml">
+            <list string="Proposals">
+                <field name="name"/>
+                <field name="lead_id"/>
+                <field name="version"/>
+                <field name="status"/>
+                <field name="owner_id"/>
+                <field name="qa_assessment_status"/>
+                <field name="due_date"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_proposal" model="ir.actions.act_window">
+        <field name="name">Proposals</field>
+        <field name="res_model">polo.proposal</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Unified References Library -->
+    <record id="view_polo_reference_list" model="ir.ui.view">
+        <field name="name">polo.reference.list</field>
+        <field name="model">polo.reference</field>
+        <field name="arch" type="xml">
+            <list string="Reference Library">
+                <field name="title"/>
+                <field name="partner_id"/>
+                <field name="industry"/>
+                <field name="value_display"/>
+                <field name="status"/>
+                <field name="usage_count"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_reference_form" model="ir.ui.view">
+        <field name="name">polo.reference.form</field>
+        <field name="model">polo.reference</field>
+        <field name="arch" type="xml">
+            <form string="Project Reference">
+                <header>
+                    <button name="action_submit_for_review" type="object" string="Submit for Review" invisible="status != 'draft'"/>
+                    <button name="action_validate" type="object" string="Validate" class="btn-primary" invisible="status != 'manager_review'"/>
+                    <button name="action_dispatch" type="object" string="Dispatch" class="btn-success" invisible="status != 'validated'"/>
+                    <field name="status" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="title"/>
+                            <field name="partner_id"/>
+                            <field name="industry"/>
+                            <field name="value_micros"/>
+                            <field name="value_display"/>
+                        </group>
+                        <group>
+                            <field name="source_system"/>
+                            <field name="usage_count"/>
+                            <field name="validated_by_id" readonly="1"/>
+                            <field name="dispatched_at" readonly="1"/>
+                            <field name="content_hash" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="description"/>
+                    <field name="technical_summary"/>
+                    <field name="business_summary"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_reference" model="ir.actions.act_window">
+        <field name="name">Reference Library</field>
+        <field name="res_model">polo.reference</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- RFP Orchestrations -->
+    <record id="view_polo_rfp_orchestration_list" model="ir.ui.view">
+        <field name="name">polo.rfp.orchestration.list</field>
+        <field name="model">polo.rfp.orchestration</field>
+        <field name="arch" type="xml">
+            <list string="RFP Orchestrations">
+                <field name="rfp_request_id"/>
+                <field name="workspace_id"/>
+                <field name="state"/>
+                <field name="current_phase"/>
+                <field name="approval_confirmed"/>
+                <field name="heartbeat_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_rfp_orchestration" model="ir.actions.act_window">
+        <field name="name">RFP Pipelines</field>
+        <field name="res_model">polo.rfp.orchestration</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Review Issues -->
+    <record id="view_polo_review_issue_list" model="ir.ui.view">
+        <field name="name">polo.review.issue.list</field>
+        <field name="model">polo.review.issue</field>
+        <field name="arch" type="xml">
+            <list string="Review Issues &amp; Risks">
+                <field name="title"/>
+                <field name="severity"/>
+                <field name="status"/>
+                <field name="category"/>
+                <field name="issue_origin"/>
+                <field name="owner_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_review_issue" model="ir.actions.act_window">
+        <field name="name">Review Issues &amp; Risks</field>
+        <field name="res_model">polo.review.issue</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Menus under polo_core.menu_polo_root -->
+    <menuitem
+        id="menu_polo_rfp_section"
+        name="RFP Automation"
+        parent="polo_core.menu_polo_root"
+        sequence="30"
+        groups="polo_core.group_polo_viewer"/>
+
+    <menuitem id="menu_polo_bid_workspaces" name="Bid Workspaces" parent="menu_polo_rfp_section" action="action_polo_bid_workspace" sequence="10"/>
+    <menuitem id="menu_polo_rfp_orchestrations" name="RFP Pipelines" parent="menu_polo_rfp_section" action="action_polo_rfp_orchestration" sequence="20"/>
+    <menuitem id="menu_polo_bid_documents" name="Bid Documents" parent="menu_polo_rfp_section" action="action_polo_bid_document" sequence="30"/>
+    <menuitem id="menu_polo_bid_facts" name="BidFact Ledger" parent="menu_polo_rfp_section" action="action_polo_bid_fact" sequence="40"/>
+    <menuitem id="menu_polo_approval_gates" name="Approval Gates" parent="menu_polo_rfp_section" action="action_polo_approval_gate" sequence="50"/>
+    <menuitem id="menu_polo_review_issues" name="Review Issues" parent="menu_polo_rfp_section" action="action_polo_review_issue" sequence="60"/>
+    <menuitem id="menu_polo_proposals" name="Proposals" parent="menu_polo_rfp_section" action="action_polo_proposal" sequence="70"/>
+    <menuitem id="menu_polo_references" name="Reference Library" parent="menu_polo_rfp_section" action="action_polo_reference" sequence="80"/>
+</odoo>

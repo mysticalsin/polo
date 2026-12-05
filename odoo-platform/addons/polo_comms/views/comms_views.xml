@@ -1,0 +1,557 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Extend Calendar Event Form -->
+    <record id="view_calendar_event_form_polo_comms" model="ir.ui.view">
+        <field name="name">calendar.event.form.polo.comms</field>
+        <field name="model">calendar.event</field>
+        <field name="inherit_id" ref="calendar.view_calendar_event_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//notebook" position="inside">
+                <page string="Polo Sync &amp; Bid">
+                    <group>
+                        <group>
+                            <field name="lead_id"/>
+                            <field name="is_bid_deadline"/>
+                            <field name="external_provider"/>
+                        </group>
+                        <group>
+                            <field name="sync_status"/>
+                            <field name="external_event_id" readonly="1"/>
+                            <field name="etag" readonly="1"/>
+                        </group>
+                    </group>
+                </page>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Integration Config & Token Views -->
+    <record id="view_polo_integration_config_list" model="ir.ui.view">
+        <field name="name">polo.integration.config.list</field>
+        <field name="model">polo.integration.config</field>
+        <field name="arch" type="xml">
+            <list string="Integration Configurations">
+                <field name="provider"/>
+                <field name="enabled"/>
+                <field name="oauth_host"/>
+                <field name="last_sync_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_integration_config_form" model="ir.ui.view">
+        <field name="name">polo.integration.config.form</field>
+        <field name="model">polo.integration.config</field>
+        <field name="arch" type="xml">
+            <form string="Integration Configuration">
+                <sheet>
+                    <group>
+                        <field name="provider"/>
+                        <field name="enabled"/>
+                        <field name="oauth_host"/>
+                        <field name="last_sync_at" readonly="1"/>
+                        <field name="last_error" readonly="1"/>
+                    </group>
+                    <group>
+                        <field name="config_json"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_integration_token_list" model="ir.ui.view">
+        <field name="name">polo.integration.token.list</field>
+        <field name="model">polo.integration.token</field>
+        <field name="arch" type="xml">
+            <list string="User OAuth Tokens">
+                <field name="user_id"/>
+                <field name="provider"/>
+                <field name="external_account_email"/>
+                <field name="status" widget="badge"/>
+                <field name="expires_at"/>
+                <field name="last_synced_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_integration_token_form" model="ir.ui.view">
+        <field name="name">polo.integration.token.form</field>
+        <field name="model">polo.integration.token</field>
+        <field name="arch" type="xml">
+            <form string="User OAuth Token">
+                <sheet>
+                    <group>
+                        <field name="user_id"/>
+                        <field name="provider"/>
+                        <field name="external_account_email"/>
+                        <field name="status"/>
+                        <field name="expires_at"/>
+                        <field name="last_synced_at"/>
+                    </group>
+                    <group>
+                        <field name="scopes"/>
+                        <field name="mail_delta_link"/>
+                        <field name="calendar_delta_link"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Email Message Views -->
+    <record id="view_polo_email_message_list" model="ir.ui.view">
+        <field name="name">polo.email.message.list</field>
+        <field name="model">polo.email.message</field>
+        <field name="arch" type="xml">
+            <list string="Synced Emails">
+                <field name="direction" widget="badge"/>
+                <field name="provider"/>
+                <field name="subject"/>
+                <field name="partner_id"/>
+                <field name="lead_id"/>
+                <field name="opened_count"/>
+                <field name="clicked_count"/>
+                <field name="sent_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_email_message_form" model="ir.ui.view">
+        <field name="name">polo.email.message.form</field>
+        <field name="model">polo.email.message</field>
+        <field name="arch" type="xml">
+            <form string="Email Message">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="provider"/>
+                            <field name="direction"/>
+                            <field name="from_email"/>
+                            <field name="to_emails_json"/>
+                        </group>
+                        <group>
+                            <field name="partner_id"/>
+                            <field name="lead_id"/>
+                            <field name="opened_count" readonly="1"/>
+                            <field name="clicked_count" readonly="1"/>
+                            <field name="sent_at"/>
+                        </group>
+                    </group>
+                    <field name="subject"/>
+                    <notebook>
+                        <page string="HTML Body">
+                            <field name="body_html"/>
+                        </page>
+                        <page string="Plain Text">
+                            <field name="body_text"/>
+                        </page>
+                        <page string="Tracking Events">
+                            <field name="tracking_ids">
+                                <list>
+                                    <field name="occurred_at"/>
+                                    <field name="event_type"/>
+                                    <field name="target_url"/>
+                                    <field name="ip_address"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Booking Pages & Bookings Views -->
+    <record id="view_polo_booking_page_list" model="ir.ui.view">
+        <field name="name">polo.booking.page.list</field>
+        <field name="model">polo.booking.page</field>
+        <field name="arch" type="xml">
+            <list string="Booking Pages">
+                <field name="name"/>
+                <field name="slug"/>
+                <field name="owner_id"/>
+                <field name="duration_minutes"/>
+                <field name="timezone"/>
+                <field name="is_active"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_booking_page_form" model="ir.ui.view">
+        <field name="name">polo.booking.page.form</field>
+        <field name="model">polo.booking.page</field>
+        <field name="arch" type="xml">
+            <form string="Booking Page">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="slug"/>
+                        <field name="owner_id"/>
+                        <field name="duration_minutes"/>
+                        <field name="timezone"/>
+                        <field name="is_active"/>
+                    </group>
+                    <field name="availability_json"/>
+                    <field name="description"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_booking_list" model="ir.ui.view">
+        <field name="name">polo.booking.list</field>
+        <field name="model">polo.booking</field>
+        <field name="arch" type="xml">
+            <list string="Scheduled Bookings">
+                <field name="booking_page_id"/>
+                <field name="attendee_name"/>
+                <field name="start_at"/>
+                <field name="end_at"/>
+                <field name="status" widget="badge"/>
+                <field name="calendar_event_id"/>
+            </list>
+        </field>
+    </record>
+
+    <!-- Calls & SMS Views -->
+    <record id="view_polo_call_session_list" model="ir.ui.view">
+        <field name="name">polo.call.session.list</field>
+        <field name="model">polo.call.session</field>
+        <field name="arch" type="xml">
+            <list string="Call Sessions">
+                <field name="provider" widget="badge"/>
+                <field name="partner_id"/>
+                <field name="lead_id"/>
+                <field name="user_id"/>
+                <field name="scheduled_at"/>
+                <field name="duration_sec"/>
+                <field name="status" widget="badge"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_call_session_form" model="ir.ui.view">
+        <field name="name">polo.call.session.form</field>
+        <field name="model">polo.call.session</field>
+        <field name="arch" type="xml">
+            <form string="Call Session">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="provider"/>
+                            <field name="external_call_id"/>
+                            <field name="status"/>
+                            <field name="user_id"/>
+                        </group>
+                        <group>
+                            <field name="partner_id"/>
+                            <field name="lead_id"/>
+                            <field name="scheduled_at"/>
+                            <field name="duration_sec"/>
+                            <field name="recording_url" widget="url"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Transcript">
+                            <field name="transcript_text"/>
+                        </page>
+                        <page string="AI Call Summaries">
+                            <field name="summary_ids">
+                                <list editable="bottom">
+                                    <field name="key"/>
+                                    <field name="value"/>
+                                    <field name="confidence"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_sms_message_list" model="ir.ui.view">
+        <field name="name">polo.sms.message.list</field>
+        <field name="model">polo.sms.message</field>
+        <field name="arch" type="xml">
+            <list string="SMS Messages">
+                <field name="direction" widget="badge"/>
+                <field name="from_number"/>
+                <field name="to_number"/>
+                <field name="status" widget="badge"/>
+                <field name="segments"/>
+                <field name="message_sid"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_sms_consent_list" model="ir.ui.view">
+        <field name="name">polo.sms.consent.list</field>
+        <field name="model">polo.sms.consent</field>
+        <field name="arch" type="xml">
+            <list string="SMS Consent Ledger">
+                <field name="phone_e164"/>
+                <field name="opted_in"/>
+                <field name="opt_out_at"/>
+                <field name="source"/>
+            </list>
+        </field>
+    </record>
+
+    <!-- Webhooks & Workflows Views -->
+    <record id="view_polo_webhook_subscription_list" model="ir.ui.view">
+        <field name="name">polo.webhook.subscription.list</field>
+        <field name="model">polo.webhook.subscription</field>
+        <field name="arch" type="xml">
+            <list string="Webhook Subscriptions">
+                <field name="name"/>
+                <field name="url"/>
+                <field name="enabled"/>
+                <field name="consecutive_failures"/>
+                <field name="auto_disabled_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_webhook_subscription_form" model="ir.ui.view">
+        <field name="name">polo.webhook.subscription.form</field>
+        <field name="model">polo.webhook.subscription</field>
+        <field name="arch" type="xml">
+            <form string="Webhook Subscription">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="url"/>
+                        <field name="enabled"/>
+                        <field name="events_json"/>
+                        <field name="consecutive_failures" readonly="1"/>
+                        <field name="auto_disabled_at" readonly="1"/>
+                    </group>
+                    <notebook>
+                        <page string="Delivery Log">
+                            <field name="delivery_ids">
+                                <list>
+                                    <field name="delivered_at"/>
+                                    <field name="event"/>
+                                    <field name="status_code"/>
+                                    <field name="success"/>
+                                    <field name="duration_ms"/>
+                                    <field name="error_message"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_workflow_list" model="ir.ui.view">
+        <field name="name">polo.workflow.list</field>
+        <field name="model">polo.workflow</field>
+        <field name="arch" type="xml">
+            <list string="Workflows">
+                <field name="name"/>
+                <field name="trigger_kind"/>
+                <field name="enabled"/>
+                <field name="run_count"/>
+                <field name="last_run_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_workflow_form" model="ir.ui.view">
+        <field name="name">polo.workflow.form</field>
+        <field name="model">polo.workflow</field>
+        <field name="arch" type="xml">
+            <form string="Workflow Automation">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="trigger_kind"/>
+                        <field name="enabled"/>
+                        <field name="automation_id"/>
+                        <field name="run_count" readonly="1"/>
+                        <field name="last_run_at" readonly="1"/>
+                    </group>
+                    <field name="description"/>
+                    <notebook>
+                        <page string="Actions">
+                            <field name="action_ids">
+                                <list editable="bottom">
+                                    <field name="sequence" widget="handle"/>
+                                    <field name="action_type"/>
+                                    <field name="config_json"/>
+                                </list>
+                            </field>
+                        </page>
+                        <page string="Execution Runs">
+                            <field name="run_ids">
+                                <list>
+                                    <field name="started_at"/>
+                                    <field name="status" widget="badge"/>
+                                    <field name="trigger_model"/>
+                                    <field name="finished_at"/>
+                                    <field name="error"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Actions -->
+    <record id="action_polo_email_message" model="ir.actions.act_window">
+        <field name="name">Synced Emails</field>
+        <field name="res_model">polo.email.message</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_booking_page" model="ir.actions.act_window">
+        <field name="name">Booking Pages</field>
+        <field name="res_model">polo.booking.page</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_booking" model="ir.actions.act_window">
+        <field name="name">Bookings</field>
+        <field name="res_model">polo.booking</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_call_session" model="ir.actions.act_window">
+        <field name="name">Call Sessions</field>
+        <field name="res_model">polo.call.session</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_sms_message" model="ir.actions.act_window">
+        <field name="name">SMS Messages</field>
+        <field name="res_model">polo.sms.message</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_sms_consent" model="ir.actions.act_window">
+        <field name="name">SMS Consent</field>
+        <field name="res_model">polo.sms.consent</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_webhook_subscription" model="ir.actions.act_window">
+        <field name="name">Webhook Subscriptions</field>
+        <field name="res_model">polo.webhook.subscription</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_workflow" model="ir.actions.act_window">
+        <field name="name">Workflows</field>
+        <field name="res_model">polo.workflow</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_integration_config" model="ir.actions.act_window">
+        <field name="name">Integration Configs</field>
+        <field name="res_model">polo.integration.config</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="view_polo_activity_attendee_list" model="ir.ui.view">
+        <field name="name">polo.activity.attendee.list</field>
+        <field name="model">polo.activity.attendee</field>
+        <field name="arch" type="xml">
+            <list string="Activity Attendees">
+                <field name="calendar_event_id"/>
+                <field name="activity_id"/>
+                <field name="partner_id"/>
+                <field name="email"/>
+                <field name="response_status" widget="badge"/>
+                <field name="gdpr_erased"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_activity_attendee_form" model="ir.ui.view">
+        <field name="name">polo.activity.attendee.form</field>
+        <field name="model">polo.activity.attendee</field>
+        <field name="arch" type="xml">
+            <form string="Activity Attendee">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="calendar_event_id"/>
+                            <field name="activity_id"/>
+                            <field name="partner_id"/>
+                            <field name="user_id"/>
+                        </group>
+                        <group>
+                            <field name="email"/>
+                            <field name="response_status"/>
+                            <field name="gdpr_erased" readonly="1"/>
+                            <field name="active"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_zapier_app_list" model="ir.ui.view">
+        <field name="name">polo.zapier.app.list</field>
+        <field name="model">polo.zapier.app</field>
+        <field name="arch" type="xml">
+            <list string="Zapier Connected Apps">
+                <field name="name"/>
+                <field name="client_id"/>
+                <field name="status" widget="badge"/>
+                <field name="webhook_url"/>
+                <field name="last_used_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_zapier_app_form" model="ir.ui.view">
+        <field name="name">polo.zapier.app.form</field>
+        <field name="model">polo.zapier.app</field>
+        <field name="arch" type="xml">
+            <form string="Zapier Connected App">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="name"/>
+                            <field name="client_id"/>
+                            <field name="status"/>
+                            <field name="active"/>
+                        </group>
+                        <group>
+                            <field name="webhook_url"/>
+                            <field name="last_used_at" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="scopes_json"/>
+                    <notebook>
+                        <page string="REST-Hook Subscriptions">
+                            <field name="subscription_ids">
+                                <list>
+                                    <field name="event_type"/>
+                                    <field name="target_url"/>
+                                    <field name="enabled"/>
+                                    <field name="last_triggered_at"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_integration_token" model="ir.actions.act_window">
+        <field name="name">OAuth Tokens</field>
+        <field name="res_model">polo.integration.token</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_activity_attendee" model="ir.actions.act_window">
+        <field name="name">Activity Attendees</field>
+        <field name="res_model">polo.activity.attendee</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_zapier_app" model="ir.actions.act_window">
+        <field name="name">Zapier Apps</field>
+        <field name="res_model">polo.zapier.app</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

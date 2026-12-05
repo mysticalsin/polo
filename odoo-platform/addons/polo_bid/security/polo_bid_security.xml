@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="rule_polo_pipeline_company" model="ir.rule">
+            <field name="name">Polo Pipeline: multi-company</field>
+            <field name="model_id" ref="model_polo_pipeline"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_crm_stage_company" model="ir.rule">
+            <field name="name">CRM Stage: multi-company or shared</field>
+            <field name="model_id" ref="crm.model_crm_stage"/>
+            <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_decision_unit_company" model="ir.rule">
+            <field name="name">Polo Decision Unit: multi-company</field>
+            <field name="model_id" ref="model_polo_decision_unit"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_bid_score_company" model="ir.rule">
+            <field name="name">Polo Bid Score: multi-company</field>
+            <field name="model_id" ref="model_polo_bid_score"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_memos_trace_company" model="ir.rule">
+            <field name="name">Polo MemOS Trace: multi-company</field>
+            <field name="model_id" ref="model_polo_memos_trace"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_memos_policy_company" model="ir.rule">
+            <field name="name">Polo MemOS Policy: multi-company</field>
+            <field name="model_id" ref="model_polo_memos_policy"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_memos_world_model_company" model="ir.rule">
+            <field name="name">Polo MemOS World Model: multi-company</field>
+            <field name="model_id" ref="model_polo_memos_world_model"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_competitor_company" model="ir.rule">
+            <field name="name">Polo Competitor: multi-company</field>
+            <field name="model_id" ref="model_polo_competitor"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_competitor_insight_company" model="ir.rule">
+            <field name="name">Polo Competitor Insight: multi-company</field>
+            <field name="model_id" ref="model_polo_competitor_insight"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_win_loss_company" model="ir.rule">
+            <field name="name">Polo Win/Loss: multi-company</field>
+            <field name="model_id" ref="model_polo_win_loss"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_forecast_company" model="ir.rule">
+            <field name="name">Polo Forecast: multi-company</field>
+            <field name="model_id" ref="model_polo_forecast"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_bid_opportunity_company" model="ir.rule">
+            <field name="name">Polo Bid Opportunity: multi-company</field>
+            <field name="model_id" ref="model_polo_bid_opportunity"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_lead_rot_config_company" model="ir.rule">
+            <field name="name">Polo Lead Rot Config: multi-company</field>
+            <field name="model_id" ref="model_polo_lead_rot_config"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_predictive_model_company" model="ir.rule">
+            <field name="name">Polo Predictive Model: multi-company</field>
+            <field name="model_id" ref="model_polo_predictive_model"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_predictive_score_company" model="ir.rule">
+            <field name="name">Polo Predictive Score: multi-company</field>
+            <field name="model_id" ref="model_polo_predictive_score"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+    </data>
+</odoo>

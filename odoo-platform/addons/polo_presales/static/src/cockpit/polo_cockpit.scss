@@ -1,0 +1,202 @@
+.o_polo_cockpit {
+    --polo-emerald: #006b4f;
+    --polo-emerald-soft: rgba(0, 107, 79, 0.12);
+    --polo-emerald-border: rgba(0, 107, 79, 0.28);
+    --polo-surface: var(--o-view-background-color, #ffffff);
+    --polo-card-bg: var(--o-cc1-bg, #ffffff);
+    --polo-muted-bg: rgba(128, 128, 128, 0.06);
+    --polo-border: rgba(128, 128, 128, 0.22);
+
+    height: 100%;
+    overflow-y: auto;
+    padding: 24px;
+    background: var(--polo-surface);
+
+    .o_polo_header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 20px;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--polo-border);
+    }
+
+    .o_polo_title {
+        margin: 0;
+        font-size: 1.5rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+    }
+
+    .o_polo_badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 0.76rem;
+        font-weight: 600;
+        background: var(--polo-emerald-soft);
+        color: var(--polo-emerald);
+        border: 1px solid var(--polo-emerald-border);
+    }
+
+    .o_polo_badge_info {
+        background: rgba(37, 99, 235, 0.12);
+        color: #1d4ed8;
+        border-color: rgba(37, 99, 235, 0.3);
+    }
+
+    .o_polo_badge_warn {
+        background: rgba(217, 119, 6, 0.14);
+        color: #b45309;
+        border-color: rgba(217, 119, 6, 0.35);
+    }
+
+    .o_polo_badge_danger {
+        background: rgba(220, 38, 38, 0.14);
+        color: #b91c1c;
+        border-color: rgba(220, 38, 38, 0.35);
+    }
+
+    .o_polo_tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 20px;
+    }
+
+    .o_polo_tab_btn {
+        padding: 8px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--polo-border);
+        background: transparent;
+        font-size: 0.9rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.15s ease, border-color 0.15s ease;
+
+        &:hover {
+            background: var(--polo-muted-bg);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--polo-emerald);
+            outline-offset: 2px;
+        }
+
+        &.is-active {
+            background: var(--polo-emerald);
+            color: #ffffff;
+            border-color: var(--polo-emerald);
+        }
+    }
+
+    .o_polo_launcher_bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+    }
+
+    .o_polo_kpi_grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+        gap: 14px;
+        margin-bottom: 24px;
+    }
+
+    .o_polo_card {
+        border: 1px solid var(--polo-border);
+        border-radius: 12px;
+        padding: 16px;
+        background: var(--polo-card-bg);
+    }
+
+    .o_polo_kpi_label {
+        font-size: 0.75rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        opacity: 0.72;
+        margin-bottom: 6px;
+    }
+
+    .o_polo_kpi_value {
+        font-size: 1.45rem;
+        font-weight: 700;
+        line-height: 1.2;
+    }
+
+    .o_polo_stage_row {
+        display: grid;
+        grid-template-columns: 180px 1fr 130px;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 10px;
+    }
+
+    .o_polo_stage_track {
+        height: 10px;
+        border-radius: 999px;
+        background: var(--polo-muted-bg);
+        overflow: hidden;
+    }
+
+    .o_polo_stage_fill {
+        height: 100%;
+        border-radius: 999px;
+        background: var(--polo-emerald);
+    }
+
+    .o_polo_table_row_click {
+        cursor: pointer;
+    }
+
+    .o_polo_split_grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+        gap: 20px;
+    }
+
+    .o_polo_search_input {
+        min-width: 260px;
+    }
+
+    .o_polo_feature_grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+        gap: 12px;
+    }
+
+    .o_polo_feature_card {
+        display: block;
+        width: 100%;
+        padding: 12px;
+        border-radius: 10px;
+        border: 1px solid var(--polo-border);
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background-color 0.15s ease;
+
+        &:hover {
+            border-color: var(--polo-emerald);
+            background: var(--polo-muted-bg);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--polo-emerald);
+            outline-offset: 2px;
+        }
+    }
+
+    .o_polo_code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.82rem;
+        padding: 2px 6px;
+        border-radius: 4px;
+        background: var(--polo-muted-bg);
+    }
+}

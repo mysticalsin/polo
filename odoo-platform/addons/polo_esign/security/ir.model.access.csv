@@ -1,0 +1,16 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_polo_document_template_viewer,polo.document.template viewer,model_polo_document_template,polo_core.group_polo_viewer,1,0,0,0
+access_polo_document_template_user,polo.document.template user,model_polo_document_template,polo_core.group_polo_user,1,1,1,0
+access_polo_document_template_admin,polo.document.template admin,model_polo_document_template,polo_core.group_polo_admin,1,1,1,1
+access_polo_document_template_version_viewer,polo.document.template.version viewer,model_polo_document_template_version,polo_core.group_polo_viewer,1,0,0,0
+access_polo_document_template_version_user,polo.document.template.version user,model_polo_document_template_version,polo_core.group_polo_user,1,0,1,0
+access_polo_document_template_version_admin,polo.document.template.version admin,model_polo_document_template_version,polo_core.group_polo_admin,1,0,1,0
+access_polo_signature_request_viewer,polo.signature.request viewer,model_polo_signature_request,polo_core.group_polo_viewer,1,0,0,0
+access_polo_signature_request_user,polo.signature.request user,model_polo_signature_request,polo_core.group_polo_user,1,1,1,0
+access_polo_signature_request_admin,polo.signature.request admin,model_polo_signature_request,polo_core.group_polo_admin,1,1,1,1
+access_polo_signature_signer_viewer,polo.signature.signer viewer,model_polo_signature_signer,polo_core.group_polo_viewer,1,0,0,0
+access_polo_signature_signer_user,polo.signature.signer user,model_polo_signature_signer,polo_core.group_polo_user,1,1,1,0
+access_polo_signature_signer_admin,polo.signature.signer admin,model_polo_signature_signer,polo_core.group_polo_admin,1,1,1,1
+access_polo_signature_event_viewer,polo.signature.event viewer,model_polo_signature_event,polo_core.group_polo_viewer,1,0,0,0
+access_polo_signature_event_user,polo.signature.event user,model_polo_signature_event,polo_core.group_polo_user,1,0,1,0
+access_polo_signature_event_admin,polo.signature.event admin,model_polo_signature_event,polo_core.group_polo_admin,1,0,1,0

@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="rule_polo_account_enrichment_company" model="ir.rule">
+            <field name="name">Polo Account Enrichment: multi-company</field>
+            <field name="model_id" ref="model_polo_account_enrichment"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_company_field_override_company" model="ir.rule">
+            <field name="name">Polo Company Field Override: multi-company</field>
+            <field name="model_id" ref="model_polo_company_field_override"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_tech_stack_company" model="ir.rule">
+            <field name="name">Polo Tech Stack: multi-company</field>
+            <field name="model_id" ref="model_polo_tech_stack"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_account_solution_company" model="ir.rule">
+            <field name="name">Polo Account Solution: multi-company</field>
+            <field name="model_id" ref="model_polo_account_solution"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_account_product_company" model="ir.rule">
+            <field name="name">Polo Account Product: multi-company</field>
+            <field name="model_id" ref="model_polo_account_product"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_buying_signal_company" model="ir.rule">
+            <field name="name">Polo Buying Signal: multi-company</field>
+            <field name="model_id" ref="model_polo_buying_signal"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_contract_agreement_company" model="ir.rule">
+            <field name="name">Polo Contract Agreement: multi-company</field>
+            <field name="model_id" ref="model_polo_contract_agreement"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <!-- Strict multi-company & viewer gating on governance meetings (remediates legacy IDOR) -->
+        <record id="rule_polo_governance_meeting_company" model="ir.rule">
+            <field name="name">Polo Governance Meeting: multi-company</field>
+            <field name="model_id" ref="model_polo_governance_meeting"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_governance_meeting_viewer_gate" model="ir.rule">
+            <field name="name">Polo Governance Meeting: requires Polo Viewer role</field>
+            <field name="model_id" ref="model_polo_governance_meeting"/>
+            <field name="groups" eval="[(4, ref('polo_core.group_polo_viewer'))]"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_governance_action_company" model="ir.rule">
+            <field name="name">Polo Governance Action: multi-company</field>
+            <field name="model_id" ref="model_polo_governance_action"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_cross_sell_company" model="ir.rule">
+            <field name="name">Polo Cross-Sell: multi-company</field>
+            <field name="model_id" ref="model_polo_cross_sell"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_sector_metric_company" model="ir.rule">
+            <field name="name">Polo Sector Metric: multi-company</field>
+            <field name="model_id" ref="model_polo_sector_metric"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_sales_toolkit_company" model="ir.rule">
+            <field name="name">Polo Sales Toolkit: multi-company</field>
+            <field name="model_id" ref="model_polo_sales_toolkit"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_ai_insight_company" model="ir.rule">
+            <field name="name">Polo AI Insight: multi-company</field>
+            <field name="model_id" ref="model_polo_ai_insight"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+    </data>
+</odoo>

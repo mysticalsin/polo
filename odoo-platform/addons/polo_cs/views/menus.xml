@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <menuitem id="menu_polo_cs_root"
+              name="Customer Success"
+              parent="polo_core.menu_polo_root"
+              sequence="80"
+              groups="polo_core.group_polo_viewer"/>
+
+    <menuitem id="menu_polo_cs_subscriptions"
+              name="Subscriptions &amp; ARR"
+              parent="menu_polo_cs_root"
+              action="action_polo_cs_subscription"
+              sequence="10"/>
+
+    <menuitem id="menu_polo_cs_health_scores"
+              name="Health Scores"
+              parent="menu_polo_cs_root"
+              action="action_polo_cs_health_score"
+              sequence="20"/>
+
+    <menuitem id="menu_polo_cs_churn_signals"
+              name="Churn Signals"
+              parent="menu_polo_cs_root"
+              action="action_polo_cs_churn_signal"
+              sequence="30"/>
+
+    <menuitem id="menu_polo_cs_renewals"
+              name="Renewals"
+              parent="menu_polo_cs_root"
+              action="action_polo_cs_renewal"
+              sequence="40"/>
+
+    <menuitem id="menu_polo_cs_expansions"
+              name="Expansions"
+              parent="menu_polo_cs_root"
+              action="action_polo_cs_expansion"
+              sequence="50"/>
+
+    <menuitem id="menu_polo_cs_nps_surveys"
+              name="NPS Surveys"
+              parent="menu_polo_cs_root"
+              action="action_polo_cs_nps_survey"
+              sequence="60"/>
+
+    <menuitem id="menu_polo_cs_nps_responses"
+              name="NPS Responses"
+              parent="menu_polo_cs_root"
+              action="action_polo_cs_nps_response"
+              sequence="65"/>
+
+    <menuitem id="menu_polo_service_desk"
+              name="Service Desk"
+              parent="menu_polo_cs_root"
+              action="action_polo_service_case"
+              sequence="70"/>
+</odoo>

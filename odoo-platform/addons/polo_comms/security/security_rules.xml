@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="rule_calendar_event_polo_company" model="ir.rule">
+            <field name="name">Calendar Event (Polo): multi-company</field>
+            <field name="model_id" ref="calendar.model_calendar_event"/>
+            <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_integration_config_company" model="ir.rule">
+            <field name="name">Polo Integration Config: multi-company</field>
+            <field name="model_id" ref="model_polo_integration_config"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_integration_token_company" model="ir.rule">
+            <field name="name">Polo Integration Token: multi-company</field>
+            <field name="model_id" ref="model_polo_integration_token"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_integration_token_owner" model="ir.rule">
+            <field name="name">Polo Integration Token: own tokens only for regular users</field>
+            <field name="model_id" ref="model_polo_integration_token"/>
+            <field name="groups" eval="[(4, ref('polo_core.group_polo_user'))]"/>
+            <field name="domain_force">[('user_id', '=', user.id)]</field>
+        </record>
+
+        <record id="rule_polo_integration_token_admin" model="ir.rule">
+            <field name="name">Polo Integration Token: admin sees company tokens</field>
+            <field name="model_id" ref="model_polo_integration_token"/>
+            <field name="groups" eval="[(4, ref('polo_core.group_polo_admin'))]"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_graph_subscription_company" model="ir.rule">
+            <field name="name">Polo Graph Subscription: multi-company</field>
+            <field name="model_id" ref="model_polo_graph_subscription"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_email_message_company" model="ir.rule">
+            <field name="name">Polo Email Message: multi-company</field>
+            <field name="model_id" ref="model_polo_email_message"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_email_tracking_company" model="ir.rule">
+            <field name="name">Polo Email Tracking: multi-company</field>
+            <field name="model_id" ref="model_polo_email_tracking"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_booking_page_company" model="ir.rule">
+            <field name="name">Polo Booking Page: multi-company</field>
+            <field name="model_id" ref="model_polo_booking_page"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_booking_company" model="ir.rule">
+            <field name="name">Polo Booking: multi-company</field>
+            <field name="model_id" ref="model_polo_booking"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_call_session_company" model="ir.rule">
+            <field name="name">Polo Call Session: multi-company</field>
+            <field name="model_id" ref="model_polo_call_session"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_call_summary_company" model="ir.rule">
+            <field name="name">Polo Call Summary: multi-company</field>
+            <field name="model_id" ref="model_polo_call_summary"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_sms_message_company" model="ir.rule">
+            <field name="name">Polo SMS Message: multi-company</field>
+            <field name="model_id" ref="model_polo_sms_message"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_sms_consent_company" model="ir.rule">
+            <field name="name">Polo SMS Consent: multi-company</field>
+            <field name="model_id" ref="model_polo_sms_consent"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_slack_workspace_company" model="ir.rule">
+            <field name="name">Polo Slack Workspace: multi-company</field>
+            <field name="model_id" ref="model_polo_slack_workspace"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_slack_channel_company" model="ir.rule">
+            <field name="name">Polo Slack Channel: multi-company</field>
+            <field name="model_id" ref="model_polo_slack_channel"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_slack_user_mapping_company" model="ir.rule">
+            <field name="name">Polo Slack User Mapping: multi-company</field>
+            <field name="model_id" ref="model_polo_slack_user_mapping"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_webhook_subscription_company" model="ir.rule">
+            <field name="name">Polo Webhook Subscription: multi-company</field>
+            <field name="model_id" ref="model_polo_webhook_subscription"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_webhook_delivery_company" model="ir.rule">
+            <field name="name">Polo Webhook Delivery: multi-company</field>
+            <field name="model_id" ref="model_polo_webhook_delivery"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_sync_event_company" model="ir.rule">
+            <field name="name">Polo Sync Event: multi-company</field>
+            <field name="model_id" ref="model_polo_sync_event"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_workflow_company" model="ir.rule">
+            <field name="name">Polo Workflow: multi-company</field>
+            <field name="model_id" ref="model_polo_workflow"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_workflow_action_company" model="ir.rule">
+            <field name="name">Polo Workflow Action: multi-company</field>
+            <field name="model_id" ref="model_polo_workflow_action"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_workflow_run_company" model="ir.rule">
+            <field name="name">Polo Workflow Run: multi-company</field>
+            <field name="model_id" ref="model_polo_workflow_run"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_zapier_subscription_company" model="ir.rule">
+            <field name="name">Polo Zapier Subscription: multi-company</field>
+            <field name="model_id" ref="model_polo_zapier_subscription"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_activity_attendee_company" model="ir.rule">
+            <field name="name">Polo Activity Attendee: multi-company</field>
+            <field name="model_id" ref="model_polo_activity_attendee"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_zapier_app_company" model="ir.rule">
+            <field name="name">Polo Zapier App: multi-company</field>
+            <field name="model_id" ref="model_polo_zapier_app"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+    </data>
+</odoo>

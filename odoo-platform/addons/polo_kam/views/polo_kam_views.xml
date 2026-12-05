@@ -1,0 +1,379 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- res.partner inherited form view: GAM & KAM Account Cockpit tab -->
+    <record id="view_partner_form_polo_kam" model="ir.ui.view">
+        <field name="name">res.partner.form.polo.kam</field>
+        <field name="model">res.partner</field>
+        <field name="inherit_id" ref="base.view_partner_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//notebook" position="inside">
+                <page string="GAM &amp; KAM Account" name="polo_kam_account" invisible="not is_company">
+                    <field name="currency_id" invisible="1"/>
+                    <group string="Global Account Management (GAM)">
+                        <group>
+                            <field name="is_global_account"/>
+                            <field name="global_account_owner_id"/>
+                            <field name="gam_region_scope"/>
+                            <field name="global_countries_summary" readonly="1"/>
+                        </group>
+                        <group>
+                            <field name="global_subsidiary_count" readonly="1"/>
+                            <field name="global_open_pipeline_display" readonly="1"/>
+                            <field name="global_open_initiatives_count" readonly="1"/>
+                            <field name="global_active_contracts_count" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="gam_executive_summary" placeholder="Global multi-country account strategy, executive governance plan, and growth targets..."/>
+                    <group>
+                        <group string="Key Account Classification (KAM)">
+                            <field name="account_tier"/>
+                            <field name="top_account_rank" invisible="account_tier != 'top'"/>
+                            <field name="key_account_since" invisible="account_tier == 'standard'"/>
+                            <field name="key_account_owner_id"/>
+                            <field name="director_sponsor_id"/>
+                        </group>
+                        <group string="KAM Program Status">
+                            <field name="kam_status"/>
+                            <field name="kam_owner_model"/>
+                            <field name="legacy_uuid" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="key_account_notes" placeholder="Executive account strategy and expansion thesis..."/>
+                    <separator string="Deployed Consultants"/>
+                    <field name="kam_consultant_ids">
+                        <list editable="bottom">
+                            <field name="name"/>
+                            <field name="department"/>
+                            <field name="switched_on"/>
+                            <field name="email"/>
+                            <field name="ai_opt_out"/>
+                        </list>
+                    </field>
+                    <separator string="KAM Initiatives"/>
+                    <field name="kam_initiative_ids" readonly="1">
+                        <list>
+                            <field name="title"/>
+                            <field name="stage"/>
+                            <field name="priority"/>
+                            <field name="estimated_value"/>
+                            <field name="owner_id"/>
+                            <field name="converted_lead_id"/>
+                        </list>
+                    </field>
+                </page>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- GAM & Strategic Accounts Portfolio List View & Actions -->
+    <record id="view_partner_gam_list" model="ir.ui.view">
+        <field name="name">res.partner.list.polo.gam</field>
+        <field name="model">res.partner</field>
+        <field name="priority" eval="40"/>
+        <field name="arch" type="xml">
+            <list string="Global &amp; Strategic Accounts">
+                <field name="currency_id" column_invisible="1"/>
+                <field name="name"/>
+                <field name="is_global_account"/>
+                <field name="account_tier"/>
+                <field name="gam_region_scope"/>
+                <field name="global_account_owner_id"/>
+                <field name="key_account_owner_id"/>
+                <field name="global_countries_summary"/>
+                <field name="global_subsidiary_count"/>
+                <field name="global_open_pipeline_display"/>
+                <field name="global_open_initiatives_count"/>
+                <field name="global_active_contracts_count"/>
+                <field name="kam_status"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_gam_accounts" model="ir.actions.act_window">
+        <field name="name">Global Accounts Portfolio (GAM)</field>
+        <field name="res_model">res.partner</field>
+        <field name="view_mode">list,kanban,form</field>
+        <field name="view_id" ref="view_partner_gam_list"/>
+        <field name="domain">[('is_company', '=', True), '|', ('is_global_account', '=', True), ('account_tier', '=', 'top')]</field>
+        <field name="context">{'default_is_company': True, 'default_is_global_account': True, 'default_account_tier': 'top'}</field>
+    </record>
+
+    <record id="action_polo_kam_accounts" model="ir.actions.act_window">
+        <field name="name">Key &amp; Top Accounts</field>
+        <field name="res_model">res.partner</field>
+        <field name="view_mode">list,kanban,form</field>
+        <field name="view_id" ref="view_partner_gam_list"/>
+        <field name="domain">[('is_company', '=', True), '|', ('is_global_account', '=', True), ('account_tier', 'in', ('key', 'top'))]</field>
+        <field name="context">{'default_is_company': True, 'default_account_tier': 'key'}</field>
+    </record>
+
+    <!-- project.task inherited form view: KAM Initiative link -->
+    <record id="view_project_task_form_polo_kam" model="ir.ui.view">
+        <field name="name">project.task.form.polo.kam</field>
+        <field name="model">project.task</field>
+        <field name="inherit_id" ref="polo_bid.view_project_task_form_polo_bid"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='opportunity_id']" position="after">
+                <field name="kam_initiative_id"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- KAM Initiatives -->
+    <record id="view_polo_kam_initiative_list" model="ir.ui.view">
+        <field name="name">polo.kam.initiative.list</field>
+        <field name="model">polo.kam.initiative</field>
+        <field name="arch" type="xml">
+            <list string="KAM Initiatives">
+                <field name="title"/>
+                <field name="partner_id"/>
+                <field name="stage"/>
+                <field name="priority"/>
+                <field name="estimated_value"/>
+                <field name="owner_id"/>
+                <field name="converted_lead_id"/>
+                <field name="last_activity_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_kam_initiative_form" model="ir.ui.view">
+        <field name="name">polo.kam.initiative.form</field>
+        <field name="model">polo.kam.initiative</field>
+        <field name="arch" type="xml">
+            <form string="KAM Initiative">
+                <header>
+                    <button name="action_promote_to_lead" type="object" string="Promote to Lead" class="btn-primary" invisible="stage != 'initiative'"/>
+                    <button name="action_convert_to_opportunity" type="object" string="Convert to Opportunity + ABC Handoff" class="btn-success" invisible="stage != 'lead'"/>
+                    <field name="stage" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="title"/>
+                            <field name="partner_id"/>
+                            <field name="session_id"/>
+                            <field name="owner_id"/>
+                            <field name="priority"/>
+                        </group>
+                        <group>
+                            <field name="estimated_value_micros"/>
+                            <field name="estimated_value"/>
+                            <field name="converted_lead_id" readonly="1"/>
+                            <field name="last_activity_at" readonly="1"/>
+                            <field name="legacy_uuid" readonly="1"/>
+                        </group>
+                    </group>
+                    <field name="description"/>
+                    <field name="dropped_reason" invisible="stage != 'dropped'" required="stage == 'dropped'"/>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_kam_initiative" model="ir.actions.act_window">
+        <field name="name">KAM Initiatives</field>
+        <field name="res_model">polo.kam.initiative</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- KAM Sessions -->
+    <record id="view_polo_kam_session_list" model="ir.ui.view">
+        <field name="name">polo.kam.session.list</field>
+        <field name="model">polo.kam.session</field>
+        <field name="arch" type="xml">
+            <list string="KAM Sessions">
+                <field name="title"/>
+                <field name="partner_id"/>
+                <field name="held_at"/>
+                <field name="source_type"/>
+                <field name="ai_note_status"/>
+                <field name="committed_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_kam_session" model="ir.actions.act_window">
+        <field name="name">KAM Sessions</field>
+        <field name="res_model">polo.kam.session</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- KAM Session Drafts -->
+    <record id="view_polo_kam_session_draft_list" model="ir.ui.view">
+        <field name="name">polo.kam.session.draft.list</field>
+        <field name="model">polo.kam.session.draft</field>
+        <field name="arch" type="xml">
+            <list string="KAM Session Drafts">
+                <field name="session_id"/>
+                <field name="partner_id"/>
+                <field name="source"/>
+                <field name="status"/>
+                <field name="confidence_bps"/>
+                <field name="reviewed_by_id"/>
+                <field name="reviewed_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_kam_session_draft_form" model="ir.ui.view">
+        <field name="name">polo.kam.session.draft.form</field>
+        <field name="model">polo.kam.session.draft</field>
+        <field name="arch" type="xml">
+            <form string="KAM Session Staging Draft">
+                <header>
+                    <button name="approve_draft" type="object" string="Approve &amp; Commit (Human Only)" class="btn-primary" invisible="status != 'pending'"/>
+                    <button name="reject_draft" type="object" string="Reject Draft" class="btn-danger" invisible="status != 'pending'"/>
+                    <field name="status" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <group>
+                        <field name="partner_id"/>
+                        <field name="session_id"/>
+                        <field name="source"/>
+                        <field name="confidence_bps"/>
+                        <field name="reviewed_by_id" readonly="1"/>
+                        <field name="reviewed_at" readonly="1"/>
+                    </group>
+                    <notebook>
+                        <page string="Note Draft">
+                            <field name="note_draft_json"/>
+                        </page>
+                        <page string="Initiative Drafts">
+                            <field name="initiative_drafts_json"/>
+                        </page>
+                        <page string="Task Drafts">
+                            <field name="task_drafts_json"/>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_kam_session_draft" model="ir.actions.act_window">
+        <field name="name">Pending Session Drafts</field>
+        <field name="res_model">polo.kam.session.draft</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- ABC/OM Handoffs -->
+    <record id="view_polo_kam_handoff_list" model="ir.ui.view">
+        <field name="name">polo.kam.handoff.list</field>
+        <field name="model">polo.kam.handoff</field>
+        <field name="arch" type="xml">
+            <list string="ABC/OM Handoffs">
+                <field name="initiative_id"/>
+                <field name="partner_id"/>
+                <field name="lead_id"/>
+                <field name="status"/>
+                <field name="target_system"/>
+                <field name="external_ref"/>
+                <field name="exported_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_kam_handoff_form" model="ir.ui.view">
+        <field name="name">polo.kam.handoff.form</field>
+        <field name="model">polo.kam.handoff</field>
+        <field name="arch" type="xml">
+            <form string="ABC/OM Handoff">
+                <header>
+                    <button name="action_export" type="object" string="Export ABC/OM Payload" class="btn-primary" invisible="status != 'draft'"/>
+                    <button name="action_confirm" type="object" string="Confirm External Ref" class="btn-success" invisible="status != 'exported'"/>
+                    <field name="status" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <group>
+                        <field name="partner_id" readonly="1"/>
+                        <field name="initiative_id" readonly="1"/>
+                        <field name="lead_id" readonly="1"/>
+                        <field name="target_system"/>
+                        <field name="external_ref" required="status == 'confirmed'"/>
+                        <field name="exported_at" readonly="1"/>
+                        <field name="exported_by_id" readonly="1"/>
+                    </group>
+                    <field name="export_payload_json" readonly="1"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_kam_handoff" model="ir.actions.act_window">
+        <field name="name">ABC/OM Handoffs</field>
+        <field name="res_model">polo.kam.handoff</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- KAM Consultants -->
+    <record id="view_polo_kam_consultant_list" model="ir.ui.view">
+        <field name="name">polo.kam.consultant.list</field>
+        <field name="model">polo.kam.consultant</field>
+        <field name="arch" type="xml">
+            <list string="KAM Consultants">
+                <field name="name"/>
+                <field name="partner_id"/>
+                <field name="department"/>
+                <field name="switched_on"/>
+                <field name="email"/>
+                <field name="ai_opt_out"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_kam_consultant" model="ir.actions.act_window">
+        <field name="name">KAM Consultants</field>
+        <field name="res_model">polo.kam.consultant</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- KAM Prospections -->
+    <record id="view_polo_kam_prospection_list" model="ir.ui.view">
+        <field name="name">polo.kam.prospection.list</field>
+        <field name="model">polo.kam.prospection</field>
+        <field name="arch" type="xml">
+            <list string="KAM Prospections">
+                <field name="occurred_at"/>
+                <field name="partner_id"/>
+                <field name="action_type"/>
+                <field name="source"/>
+                <field name="external_id"/>
+                <field name="sync_batch_id"/>
+                <field name="owner_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_kam_prospection" model="ir.actions.act_window">
+        <field name="name">Prospections</field>
+        <field name="res_model">polo.kam.prospection</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- GAM & KAM Menus under polo_core.menu_polo_root -->
+    <menuitem
+        id="menu_polo_gam_section"
+        name="GAM · Global Accounts"
+        parent="polo_core.menu_polo_root"
+        sequence="35"
+        groups="polo_core.group_polo_viewer"/>
+
+    <menuitem id="menu_polo_gam_portfolio" name="Global Accounts Portfolio" parent="menu_polo_gam_section" action="action_polo_gam_accounts" sequence="10"/>
+    <menuitem id="menu_polo_gam_key_top" name="Key &amp; Top Accounts" parent="menu_polo_gam_section" action="action_polo_kam_accounts" sequence="20"/>
+
+    <menuitem
+        id="menu_polo_kam_section"
+        name="KAM · Key Accounts"
+        parent="polo_core.menu_polo_root"
+        sequence="38"
+        groups="polo_core.group_polo_viewer"/>
+
+    <menuitem id="menu_polo_kam_initiatives" name="Initiatives" parent="menu_polo_kam_section" action="action_polo_kam_initiative" sequence="10"/>
+    <menuitem id="menu_polo_kam_sessions" name="Sessions" parent="menu_polo_kam_section" action="action_polo_kam_session" sequence="20"/>
+    <menuitem id="menu_polo_kam_drafts" name="Pending Drafts" parent="menu_polo_kam_section" action="action_polo_kam_session_draft" sequence="30"/>
+    <menuitem id="menu_polo_kam_handoffs" name="ABC/OM Handoffs" parent="menu_polo_kam_section" action="action_polo_kam_handoff" sequence="40"/>
+    <menuitem id="menu_polo_kam_consultants" name="Consultants" parent="menu_polo_kam_section" action="action_polo_kam_consultant" sequence="50"/>
+    <menuitem id="menu_polo_kam_prospections" name="Prospections" parent="menu_polo_kam_section" action="action_polo_kam_prospection" sequence="60"/>
+</odoo>

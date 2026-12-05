@@ -1,0 +1,363 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- crm.lead inherited form view -->
+    <record id="view_crm_lead_form_polo_bid" model="ir.ui.view">
+        <field name="name">crm.lead.form.polo.bid</field>
+        <field name="model">crm.lead</field>
+        <field name="inherit_id" ref="crm.crm_lead_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet/div[hasclass('oe_title')]" position="inside">
+                <div class="text-muted" invisible="not opp_code">
+                    <field name="opp_code" readonly="1" class="oe_inline fw-bold"/>
+                </div>
+            </xpath>
+            <xpath expr="//notebook" position="inside">
+                <page string="Polo Bid Piloting" name="polo_bid_piloting">
+                    <group>
+                        <group string="Qualification &amp; BANT">
+                            <field name="polo_lead_status" invisible="type != 'lead'"/>
+                            <field name="lead_priority"/>
+                            <field name="lead_score"/>
+                            <field name="bant_budget"/>
+                            <field name="bant_authority"/>
+                            <field name="bant_timeline"/>
+                            <field name="bant_need"/>
+                        </group>
+                        <group string="Valuation, Deadlines &amp; ML">
+                            <field name="value_micros"/>
+                            <field name="stage_key" readonly="1"/>
+                            <field name="bid_deadline"/>
+                            <field name="territory_id"/>
+                            <field name="win_probability_ml" readonly="1"/>
+                            <field name="last_stage_change_at" readonly="1"/>
+                            <field name="legacy_uuid" readonly="1"/>
+                        </group>
+                    </group>
+                    <separator string="Decision Unit"/>
+                    <field name="decision_unit_ids">
+                        <list editable="bottom">
+                            <field name="partner_id"/>
+                            <field name="role"/>
+                            <field name="influence"/>
+                            <field name="sentiment"/>
+                            <field name="is_champion"/>
+                            <field name="is_blocker"/>
+                            <field name="is_primary"/>
+                        </list>
+                    </field>
+                    <separator string="Bid/No-Bid Scores"/>
+                    <field name="bid_score_ids" readonly="1">
+                        <list>
+                            <field name="version"/>
+                            <field name="scored_by_id"/>
+                            <field name="total_score"/>
+                            <field name="verdict"/>
+                            <field name="override_verdict"/>
+                            <field name="recommendation"/>
+                            <field name="create_date"/>
+                        </list>
+                    </field>
+                </page>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- crm.stage inherited form view -->
+    <record id="view_crm_stage_form_polo_bid" model="ir.ui.view">
+        <field name="name">crm.stage.form.polo.bid</field>
+        <field name="model">crm.stage</field>
+        <field name="inherit_id" ref="crm.crm_stage_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet/group" position="inside">
+                <group string="Polo Canonical Pipeline">
+                    <field name="pipeline_id"/>
+                    <field name="stage_key"/>
+                    <field name="default_probability"/>
+                    <field name="forecast_category"/>
+                    <field name="is_lost"/>
+                    <field name="color_hex"/>
+                    <field name="company_id" groups="base.group_multi_company"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- project.task inherited form view -->
+    <record id="view_project_task_form_polo_bid" model="ir.ui.view">
+        <field name="name">project.task.form.polo.bid</field>
+        <field name="model">project.task</field>
+        <field name="inherit_id" ref="project.view_task_form2"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='partner_id']" position="after">
+                <field name="opportunity_id"/>
+                <field name="task_kind"/>
+                <field name="polo_task_status"/>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Bid/No-Bid Score Views -->
+    <record id="view_polo_bid_score_list" model="ir.ui.view">
+        <field name="name">polo.bid.score.list</field>
+        <field name="model">polo.bid.score</field>
+        <field name="arch" type="xml">
+            <list string="Bid/No-Bid Scores">
+                <field name="lead_id"/>
+                <field name="version"/>
+                <field name="scored_by_id"/>
+                <field name="total_score"/>
+                <field name="verdict"/>
+                <field name="override_verdict"/>
+                <field name="recommendation"/>
+                <field name="create_date"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_bid_score_form" model="ir.ui.view">
+        <field name="name">polo.bid.score.form</field>
+        <field name="model">polo.bid.score</field>
+        <field name="arch" type="xml">
+            <form string="Bid/No-Bid 10-Criteria Matrix">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="lead_id"/>
+                            <field name="scored_by_id"/>
+                            <field name="version" readonly="1"/>
+                            <field name="ai_suggested"/>
+                        </group>
+                        <group>
+                            <field name="total_score" readonly="1"/>
+                            <field name="weighted_sum" readonly="1"/>
+                            <field name="verdict" readonly="1"/>
+                            <field name="recommendation" readonly="1"/>
+                        </group>
+                    </group>
+                    <group string="10 Weighted Criteria (0-5 Scale, Weights Sum to 100)">
+                        <group string="Strategic &amp; Technical">
+                            <field name="score_strategic_fit"/>
+                            <field name="score_relationship"/>
+                            <field name="score_competitive"/>
+                            <field name="score_tech_capability"/>
+                            <field name="score_resource_avail"/>
+                            <field name="score_solution_ready"/>
+                        </group>
+                        <group string="Commercial &amp; Risk">
+                            <field name="score_deal_size"/>
+                            <field name="score_payment_terms"/>
+                            <field name="score_financial_risk"/>
+                            <field name="score_timeline_risk"/>
+                        </group>
+                    </group>
+                    <group string="Manual Override (Requires >= 30 Chars Justification)">
+                        <field name="override_verdict"/>
+                        <field name="override_reason" required="override_verdict"/>
+                        <field name="overridden_by_id" readonly="1" invisible="not override_verdict"/>
+                    </group>
+                    <field name="notes" placeholder="Scoring rationale and reviewer notes..."/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_bid_score" model="ir.actions.act_window">
+        <field name="name">Bid/No-Bid Matrix</field>
+        <field name="res_model">polo.bid.score</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- MemOS Views -->
+    <record id="view_polo_memos_trace_list" model="ir.ui.view">
+        <field name="name">polo.memos.trace.list</field>
+        <field name="model">polo.memos.trace</field>
+        <field name="arch" type="xml">
+            <list string="MemOS L1 Traces">
+                <field name="create_date"/>
+                <field name="tier"/>
+                <field name="module"/>
+                <field name="entity_model"/>
+                <field name="entity_res_id"/>
+                <field name="action"/>
+                <field name="user_id"/>
+                <field name="hindsight_sync_state"/>
+                <field name="hindsight_bank_id" optional="show"/>
+                <field name="hindsight_document_id" optional="hide"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_memos_trace" model="ir.actions.act_window">
+        <field name="name">MemOS Traces (L1)</field>
+        <field name="res_model">polo.memos.trace</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="view_polo_memos_policy_list" model="ir.ui.view">
+        <field name="name">polo.memos.policy.list</field>
+        <field name="model">polo.memos.policy</field>
+        <field name="arch" type="xml">
+            <list string="MemOS L2 Policies">
+                <field name="key"/>
+                <field name="category"/>
+                <field name="scope_type"/>
+                <field name="confidence_bps"/>
+                <field name="hindsight_directive_id" optional="show"/>
+                <field name="insight"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_memos_policy" model="ir.actions.act_window">
+        <field name="name">MemOS Policies (L2)</field>
+        <field name="res_model">polo.memos.policy</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="view_polo_memos_world_model_list" model="ir.ui.view">
+        <field name="name">polo.memos.world.model.list</field>
+        <field name="model">polo.memos.world.model</field>
+        <field name="arch" type="xml">
+            <list string="MemOS L3 World Model">
+                <field name="domain"/>
+                <field name="key"/>
+                <field name="trend"/>
+                <field name="relevance_bps"/>
+                <field name="hindsight_mental_model_id" optional="show"/>
+                <field name="expires_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_memos_world_model" model="ir.actions.act_window">
+        <field name="name">MemOS World Model (L3)</field>
+        <field name="res_model">polo.memos.world.model</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Competitors -->
+    <record id="view_polo_competitor_list" model="ir.ui.view">
+        <field name="name">polo.competitor.list</field>
+        <field name="model">polo.competitor</field>
+        <field name="arch" type="xml">
+            <list string="Competitors">
+                <field name="name"/>
+                <field name="domain"/>
+                <field name="created_by_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_competitor_form" model="ir.ui.view">
+        <field name="name">polo.competitor.form</field>
+        <field name="model">polo.competitor</field>
+        <field name="arch" type="xml">
+            <form string="Competitor Battlecard">
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="normalized_name" readonly="1"/>
+                        <field name="domain"/>
+                        <field name="aliases_json"/>
+                    </group>
+                    <field name="battlecard_notes"/>
+                    <separator string="Cited Insights (Cite-or-Omit)"/>
+                    <field name="insight_ids">
+                        <list>
+                            <field name="category"/>
+                            <field name="title"/>
+                            <field name="source_url"/>
+                            <field name="confidence_bps"/>
+                            <field name="status"/>
+                        </list>
+                    </field>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_competitor" model="ir.actions.act_window">
+        <field name="name">Competitors</field>
+        <field name="res_model">polo.competitor</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Win/Loss -->
+    <record id="view_polo_win_loss_list" model="ir.ui.view">
+        <field name="name">polo.win.loss.list</field>
+        <field name="model">polo.win.loss</field>
+        <field name="arch" type="xml">
+            <list string="Win/Loss Reviews">
+                <field name="lead_id"/>
+                <field name="outcome"/>
+                <field name="reason_code"/>
+                <field name="competitor_id"/>
+                <field name="recorded_by_id"/>
+                <field name="create_date"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_win_loss" model="ir.actions.act_window">
+        <field name="name">Win/Loss Reviews</field>
+        <field name="res_model">polo.win.loss</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Forecasts -->
+    <record id="view_polo_forecast_list" model="ir.ui.view">
+        <field name="name">polo.forecast.list</field>
+        <field name="model">polo.forecast</field>
+        <field name="arch" type="xml">
+            <list string="Sales Forecasts">
+                <field name="period"/>
+                <field name="user_id"/>
+                <field name="category"/>
+                <field name="amount"/>
+                <field name="amount_micros"/>
+                <field name="currency_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_forecast" model="ir.actions.act_window">
+        <field name="name">Forecasts</field>
+        <field name="res_model">polo.forecast</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Lead Rot Config -->
+    <record id="view_polo_lead_rot_config_list" model="ir.ui.view">
+        <field name="name">polo.lead.rot.config.list</field>
+        <field name="model">polo.lead.rot.config</field>
+        <field name="arch" type="xml">
+            <list string="Lead Stage Rot Config" editable="bottom">
+                <field name="lead_status"/>
+                <field name="rotten_days"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_lead_rot_config" model="ir.actions.act_window">
+        <field name="name">Lead Rot Thresholds</field>
+        <field name="res_model">polo.lead.rot.config</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Menus under polo_core.menu_polo_root -->
+    <menuitem
+        id="menu_polo_bid_section"
+        name="Bid Piloting"
+        parent="polo_core.menu_polo_root"
+        sequence="20"
+        groups="polo_core.group_polo_viewer"/>
+
+    <menuitem id="menu_polo_bid_scores" name="Bid/No-Bid Matrix" parent="menu_polo_bid_section" action="action_polo_bid_score" sequence="10"/>
+    <menuitem id="menu_polo_competitors" name="Competitor Radar" parent="menu_polo_bid_section" action="action_polo_competitor" sequence="20"/>
+    <menuitem id="menu_polo_win_loss" name="Win/Loss Reviews" parent="menu_polo_bid_section" action="action_polo_win_loss" sequence="30"/>
+    <menuitem id="menu_polo_forecasts" name="Forecasts" parent="menu_polo_bid_section" action="action_polo_forecast" sequence="40"/>
+    <menuitem id="menu_polo_memos_traces" name="MemOS L1 Traces" parent="menu_polo_bid_section" action="action_polo_memos_trace" sequence="50"/>
+    <menuitem id="menu_polo_memos_policies" name="MemOS L2 Policies" parent="menu_polo_bid_section" action="action_polo_memos_policy" sequence="60"/>
+    <menuitem id="menu_polo_memos_world" name="MemOS L3 World Model" parent="menu_polo_bid_section" action="action_polo_memos_world_model" sequence="70"/>
+    <menuitem id="menu_polo_lead_rot" name="Lead Rot Config" parent="menu_polo_bid_section" action="action_polo_lead_rot_config" sequence="80" groups="polo_core.group_polo_manager"/>
+</odoo>

@@ -1,0 +1,25 @@
+{
+    'name': 'Polo Customer Success & Service Desk',
+    'version': '18.0.1.0.0',
+    'category': 'Services/Customer Success',
+    'summary': 'Full-UI Customer Success (subscriptions, health scores, churn detection, NPS surveys, 90/60/30d renewal automation, expansion scans) and Service Desk ticketing without Enterprise helpdesk',
+    'author': 'Polo PreSales',
+    'website': 'https://polo.presales.local',
+    'license': 'LGPL-3',
+    'depends': [
+        'polo_core',
+        'polo_bid',
+        'project',
+    ],
+    'data': [
+        'security/ir.model.access.csv',
+        'security/security_rules.xml',
+        'data/ir_sequence_data.xml',
+        'data/ir_cron_data.xml',
+        'views/cs_views.xml',
+        'views/menus.xml',
+    ],
+    'installable': True,
+    'application': False,
+    'auto_install': False,
+}

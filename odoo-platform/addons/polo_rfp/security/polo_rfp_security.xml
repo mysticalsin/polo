@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="rule_polo_bid_workspace_company" model="ir.rule">
+            <field name="name">Polo Bid Workspace: multi-company</field>
+            <field name="model_id" ref="model_polo_bid_workspace"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_bid_document_company" model="ir.rule">
+            <field name="name">Polo Bid Document: multi-company</field>
+            <field name="model_id" ref="model_polo_bid_document"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_document_version_company" model="ir.rule">
+            <field name="name">Polo Document Version: multi-company</field>
+            <field name="model_id" ref="model_polo_document_version"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_source_chunk_company" model="ir.rule">
+            <field name="name">Polo Source Chunk: multi-company</field>
+            <field name="model_id" ref="model_polo_source_chunk"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_document_extraction_company" model="ir.rule">
+            <field name="name">Polo Document Extraction: multi-company</field>
+            <field name="model_id" ref="model_polo_document_extraction"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_rfp_orchestration_company" model="ir.rule">
+            <field name="name">Polo RFP Orchestration: multi-company</field>
+            <field name="model_id" ref="model_polo_rfp_orchestration"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_rfp_crew_layout_company" model="ir.rule">
+            <field name="name">Polo RFP Crew Layout: multi-company</field>
+            <field name="model_id" ref="model_polo_rfp_crew_layout"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_rfp_requirement_company" model="ir.rule">
+            <field name="name">Polo RFP Requirement: multi-company</field>
+            <field name="model_id" ref="model_polo_rfp_requirement"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_compliance_row_company" model="ir.rule">
+            <field name="name">Polo Compliance Row: multi-company</field>
+            <field name="model_id" ref="model_polo_compliance_row"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_review_issue_company" model="ir.rule">
+            <field name="name">Polo Review Issue: multi-company</field>
+            <field name="model_id" ref="model_polo_review_issue"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_bid_fact_company" model="ir.rule">
+            <field name="name">Polo BidFact: multi-company</field>
+            <field name="model_id" ref="model_polo_bid_fact"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_bid_fact_citation_company" model="ir.rule">
+            <field name="name">Polo BidFact Citation: multi-company</field>
+            <field name="model_id" ref="model_polo_bid_fact_citation"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_bid_fact_decision_company" model="ir.rule">
+            <field name="name">Polo BidFact Decision: multi-company</field>
+            <field name="model_id" ref="model_polo_bid_fact_decision"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_approval_gate_company" model="ir.rule">
+            <field name="name">Polo Approval Gate: multi-company</field>
+            <field name="model_id" ref="model_polo_approval_gate"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_proposal_company" model="ir.rule">
+            <field name="name">Polo Proposal: multi-company</field>
+            <field name="model_id" ref="model_polo_proposal"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_proposal_section_company" model="ir.rule">
+            <field name="name">Polo Proposal Section: multi-company</field>
+            <field name="model_id" ref="model_polo_proposal_section"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_submission_package_company" model="ir.rule">
+            <field name="name">Polo Submission Package: multi-company</field>
+            <field name="model_id" ref="model_polo_submission_package"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_reference_company" model="ir.rule">
+            <field name="name">Polo Reference: multi-company</field>
+            <field name="model_id" ref="model_polo_reference"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_req_ref_match_company" model="ir.rule">
+            <field name="name">Polo Requirement Reference Match: multi-company</field>
+            <field name="model_id" ref="model_polo_requirement_reference_match"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+    </data>
+</odoo>

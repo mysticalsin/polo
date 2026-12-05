@@ -1,0 +1,621 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="0">
+        <!-- 53 Canonical Active Permissions (27 :read + 26 :write; excludes 6 dead Q2C keys) -->
+        <record id="perm_accounts_read" model="polo.rbac.permission">
+            <field name="key">accounts:read</field>
+            <field name="name">Read accounts</field>
+            <field name="description">View account records and account cockpit data.</field>
+        </record>
+        <record id="perm_accounts_write" model="polo.rbac.permission">
+            <field name="key">accounts:write</field>
+            <field name="name">Manage accounts</field>
+            <field name="description">Create and update account records.</field>
+        </record>
+        <record id="perm_activities_read" model="polo.rbac.permission">
+            <field name="key">activities:read</field>
+            <field name="name">Read activities</field>
+            <field name="description">View CRM activity timelines.</field>
+        </record>
+        <record id="perm_activities_write" model="polo.rbac.permission">
+            <field name="key">activities:write</field>
+            <field name="name">Manage activities</field>
+            <field name="description">Create and update CRM activities.</field>
+        </record>
+        <record id="perm_agents_read" model="polo.rbac.permission">
+            <field name="key">agents:read</field>
+            <field name="name">Read agents</field>
+            <field name="description">View agent and crew configuration.</field>
+        </record>
+        <record id="perm_agents_write" model="polo.rbac.permission">
+            <field name="key">agents:write</field>
+            <field name="name">Run agents</field>
+            <field name="description">Create, update, run, cancel, and retry AI crews.</field>
+        </record>
+        <record id="perm_audit_log_read" model="polo.rbac.permission">
+            <field name="key">audit-log:read</field>
+            <field name="name">Read audit log</field>
+            <field name="description">View security, admin, and data audit history.</field>
+        </record>
+        <record id="perm_bid_scores_read" model="polo.rbac.permission">
+            <field name="key">bid-scores:read</field>
+            <field name="name">Read bid scores</field>
+            <field name="description">View bid/no-bid scoring and rationale.</field>
+        </record>
+        <record id="perm_bid_scores_write" model="polo.rbac.permission">
+            <field name="key">bid-scores:write</field>
+            <field name="name">Manage bid scores</field>
+            <field name="description">Create and update bid/no-bid scoring.</field>
+        </record>
+        <record id="perm_comments_read" model="polo.rbac.permission">
+            <field name="key">comments:read</field>
+            <field name="name">Read comments</field>
+            <field name="description">View collaboration comments and @mentions on records.</field>
+        </record>
+        <record id="perm_comments_write" model="polo.rbac.permission">
+            <field name="key">comments:write</field>
+            <field name="name">Manage comments</field>
+            <field name="description">Author, reply to, and delete collaboration comments.</field>
+        </record>
+        <record id="perm_companies_read" model="polo.rbac.permission">
+            <field name="key">companies:read</field>
+            <field name="name">Read companies</field>
+            <field name="description">View company records.</field>
+        </record>
+        <record id="perm_companies_write" model="polo.rbac.permission">
+            <field name="key">companies:write</field>
+            <field name="name">Manage companies</field>
+            <field name="description">Create and update company records.</field>
+        </record>
+        <record id="perm_contacts_read" model="polo.rbac.permission">
+            <field name="key">contacts:read</field>
+            <field name="name">Read contacts</field>
+            <field name="description">View contact records.</field>
+        </record>
+        <record id="perm_contacts_write" model="polo.rbac.permission">
+            <field name="key">contacts:write</field>
+            <field name="name">Manage contacts</field>
+            <field name="description">Create and update contact records.</field>
+        </record>
+        <record id="perm_custom_fields_read" model="polo.rbac.permission">
+            <field name="key">customFields:read</field>
+            <field name="name">Read custom fields</field>
+            <field name="description">View custom field definitions and values.</field>
+        </record>
+        <record id="perm_custom_fields_write" model="polo.rbac.permission">
+            <field name="key">customFields:write</field>
+            <field name="name">Manage custom fields</field>
+            <field name="description">Define custom fields and set their values on records.</field>
+        </record>
+        <record id="perm_custom_objects_read" model="polo.rbac.permission">
+            <field name="key">customObjects:read</field>
+            <field name="name">Read custom objects</field>
+            <field name="description">View custom object definitions and records.</field>
+        </record>
+        <record id="perm_custom_objects_write" model="polo.rbac.permission">
+            <field name="key">customObjects:write</field>
+            <field name="name">Manage custom objects</field>
+            <field name="description">Define custom objects, fields, relations, and manage their records.</field>
+        </record>
+        <record id="perm_documents_read" model="polo.rbac.permission">
+            <field name="key">documents:read</field>
+            <field name="name">Read documents</field>
+            <field name="description">View bid and account documents.</field>
+        </record>
+        <record id="perm_documents_write" model="polo.rbac.permission">
+            <field name="key">documents:write</field>
+            <field name="name">Manage documents</field>
+            <field name="description">Upload and update bid and account documents.</field>
+        </record>
+        <record id="perm_files_read" model="polo.rbac.permission">
+            <field name="key">files:read</field>
+            <field name="name">Read files</field>
+            <field name="description">View uploaded files and attachments.</field>
+        </record>
+        <record id="perm_files_write" model="polo.rbac.permission">
+            <field name="key">files:write</field>
+            <field name="name">Manage files</field>
+            <field name="description">Upload, finalize, and manage file attachments.</field>
+        </record>
+        <record id="perm_integrations_read" model="polo.rbac.permission">
+            <field name="key">integrations:read</field>
+            <field name="name">Read integrations</field>
+            <field name="description">View integration configuration.</field>
+        </record>
+        <record id="perm_integrations_write" model="polo.rbac.permission">
+            <field name="key">integrations:write</field>
+            <field name="name">Manage integrations</field>
+            <field name="description">Configure organization integrations (Admin-only for API keys per SEC-01).</field>
+        </record>
+        <record id="perm_kam_read" model="polo.rbac.permission">
+            <field name="key">kam:read</field>
+            <field name="name">Read KAM</field>
+            <field name="description">View key-account initiatives, sessions, consultants, tasks, and KPIs.</field>
+        </record>
+        <record id="perm_kam_write" model="polo.rbac.permission">
+            <field name="key">kam:write</field>
+            <field name="name">Manage KAM</field>
+            <field name="description">Create/update KAM initiatives, sessions, consultants, tasks, and approve transcript drafts.</field>
+        </record>
+        <record id="perm_leads_read" model="polo.rbac.permission">
+            <field name="key">leads:read</field>
+            <field name="name">Read leads</field>
+            <field name="description">View lead records.</field>
+        </record>
+        <record id="perm_leads_write" model="polo.rbac.permission">
+            <field name="key">leads:write</field>
+            <field name="name">Manage leads</field>
+            <field name="description">Create and update lead records.</field>
+        </record>
+        <record id="perm_mcp_read" model="polo.rbac.permission">
+            <field name="key">mcp:read</field>
+            <field name="name">Use MCP read tools</field>
+            <field name="description">Call read-only MCP tools.</field>
+        </record>
+        <record id="perm_mcp_write" model="polo.rbac.permission">
+            <field name="key">mcp:write</field>
+            <field name="name">Use MCP write tools</field>
+            <field name="description">Call MCP tools that mutate data.</field>
+        </record>
+        <record id="perm_opportunities_read" model="polo.rbac.permission">
+            <field name="key">opportunities:read</field>
+            <field name="name">Read opportunities</field>
+            <field name="description">View opportunities and pipeline data.</field>
+        </record>
+        <record id="perm_opportunities_write" model="polo.rbac.permission">
+            <field name="key">opportunities:write</field>
+            <field name="name">Manage opportunities</field>
+            <field name="description">Create and update opportunities.</field>
+        </record>
+        <record id="perm_proposals_read" model="polo.rbac.permission">
+            <field name="key">proposals:read</field>
+            <field name="name">Read proposals</field>
+            <field name="description">View proposal workspace data.</field>
+        </record>
+        <record id="perm_proposals_write" model="polo.rbac.permission">
+            <field name="key">proposals:write</field>
+            <field name="name">Manage proposals</field>
+            <field name="description">Create and update proposals.</field>
+        </record>
+        <record id="perm_reports_read" model="polo.rbac.permission">
+            <field name="key">reports:read</field>
+            <field name="name">Read reports</field>
+            <field name="description">View reports and analytics.</field>
+        </record>
+        <record id="perm_reports_write" model="polo.rbac.permission">
+            <field name="key">reports:write</field>
+            <field name="name">Manage reports</field>
+            <field name="description">Create and update report definitions.</field>
+        </record>
+        <record id="perm_service_desk_read" model="polo.rbac.permission">
+            <field name="key">service-desk:read</field>
+            <field name="name">Read service desk</field>
+            <field name="description">View service cases.</field>
+        </record>
+        <record id="perm_service_desk_write" model="polo.rbac.permission">
+            <field name="key">service-desk:write</field>
+            <field name="name">Manage service desk</field>
+            <field name="description">Create and update service cases.</field>
+        </record>
+        <record id="perm_settings_read" model="polo.rbac.permission">
+            <field name="key">settings:read</field>
+            <field name="name">Read settings</field>
+            <field name="description">View organization settings and roles.</field>
+        </record>
+        <record id="perm_settings_write" model="polo.rbac.permission">
+            <field name="key">settings:write</field>
+            <field name="name">Manage settings</field>
+            <field name="description">Update organization settings, roles, and permissions.</field>
+        </record>
+        <record id="perm_tags_read" model="polo.rbac.permission">
+            <field name="key">tags:read</field>
+            <field name="name">Read tags</field>
+            <field name="description">View tags and tag assignments.</field>
+        </record>
+        <record id="perm_tags_write" model="polo.rbac.permission">
+            <field name="key">tags:write</field>
+            <field name="name">Manage tags</field>
+            <field name="description">Create, update, delete, and apply tags.</field>
+        </record>
+        <record id="perm_tasks_read" model="polo.rbac.permission">
+            <field name="key">tasks:read</field>
+            <field name="name">Read tasks</field>
+            <field name="description">View tasks.</field>
+        </record>
+        <record id="perm_tasks_write" model="polo.rbac.permission">
+            <field name="key">tasks:write</field>
+            <field name="name">Manage tasks</field>
+            <field name="description">Create and update tasks.</field>
+        </record>
+        <record id="perm_territories_read" model="polo.rbac.permission">
+            <field name="key">territories:read</field>
+            <field name="name">Read territories</field>
+            <field name="description">View territories, forecasts, and routing rules.</field>
+        </record>
+        <record id="perm_territories_write" model="polo.rbac.permission">
+            <field name="key">territories:write</field>
+            <field name="name">Manage territories</field>
+            <field name="description">Create and update territories, forecasts, and routing rules.</field>
+        </record>
+        <record id="perm_users_read" model="polo.rbac.permission">
+            <field name="key">users:read</field>
+            <field name="name">Read users</field>
+            <field name="description">View organization users.</field>
+        </record>
+        <record id="perm_users_write" model="polo.rbac.permission">
+            <field name="key">users:write</field>
+            <field name="name">Manage users</field>
+            <field name="description">Update organization users and role assignments.</field>
+        </record>
+        <record id="perm_webhooks_read" model="polo.rbac.permission">
+            <field name="key">webhooks:read</field>
+            <field name="name">Read webhooks</field>
+            <field name="description">View webhook subscriptions.</field>
+        </record>
+        <record id="perm_webhooks_write" model="polo.rbac.permission">
+            <field name="key">webhooks:write</field>
+            <field name="name">Manage webhooks</field>
+            <field name="description">Create and update webhook subscriptions.</field>
+        </record>
+        <record id="perm_workflows_read" model="polo.rbac.permission">
+            <field name="key">workflows:read</field>
+            <field name="name">Read workflows</field>
+            <field name="description">View workflow automation definitions and runs.</field>
+        </record>
+        <record id="perm_workflows_write" model="polo.rbac.permission">
+            <field name="key">workflows:write</field>
+            <field name="name">Manage workflows</field>
+            <field name="description">Create, update, and run workflow automation.</field>
+        </record>
+
+        <!-- 15 Clean Non-Colliding System Roles (SEC-01 + SEC-06 Hardened, incl. GAM) -->
+        <!-- 1. Admin (All 53 permissions — sole holder of integrations:write) -->
+        <record id="role_admin" model="polo.rbac.role">
+            <field name="name">Admin</field>
+            <field name="code">admin</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_admin"/>
+            <field name="description">Full tenant administrator with all 53 canonical permissions.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'), ref('perm_accounts_write'),
+                ref('perm_activities_read'), ref('perm_activities_write'),
+                ref('perm_agents_read'), ref('perm_agents_write'),
+                ref('perm_audit_log_read'),
+                ref('perm_bid_scores_read'), ref('perm_bid_scores_write'),
+                ref('perm_comments_read'), ref('perm_comments_write'),
+                ref('perm_companies_read'), ref('perm_companies_write'),
+                ref('perm_contacts_read'), ref('perm_contacts_write'),
+                ref('perm_custom_fields_read'), ref('perm_custom_fields_write'),
+                ref('perm_custom_objects_read'), ref('perm_custom_objects_write'),
+                ref('perm_documents_read'), ref('perm_documents_write'),
+                ref('perm_files_read'), ref('perm_files_write'),
+                ref('perm_integrations_read'), ref('perm_integrations_write'),
+                ref('perm_kam_read'), ref('perm_kam_write'),
+                ref('perm_leads_read'), ref('perm_leads_write'),
+                ref('perm_mcp_read'), ref('perm_mcp_write'),
+                ref('perm_opportunities_read'), ref('perm_opportunities_write'),
+                ref('perm_proposals_read'), ref('perm_proposals_write'),
+                ref('perm_reports_read'), ref('perm_reports_write'),
+                ref('perm_service_desk_read'), ref('perm_service_desk_write'),
+                ref('perm_settings_read'), ref('perm_settings_write'),
+                ref('perm_tags_read'), ref('perm_tags_write'),
+                ref('perm_tasks_read'), ref('perm_tasks_write'),
+                ref('perm_territories_read'), ref('perm_territories_write'),
+                ref('perm_users_read'), ref('perm_users_write'),
+                ref('perm_webhooks_read'), ref('perm_webhooks_write'),
+                ref('perm_workflows_read'), ref('perm_workflows_write'),
+            ])]"/>
+        </record>
+
+        <!-- 2. Sales (integrations:write stripped per SEC-01) -->
+        <record id="role_sales" model="polo.rbac.role">
+            <field name="name">Sales</field>
+            <field name="code">sales</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_user"/>
+            <field name="description">Owns leads, accounts, contacts, opportunities, and sales activity.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'), ref('perm_accounts_write'),
+                ref('perm_activities_read'), ref('perm_activities_write'),
+                ref('perm_comments_read'), ref('perm_comments_write'),
+                ref('perm_companies_read'),
+                ref('perm_contacts_read'), ref('perm_contacts_write'),
+                ref('perm_kam_read'), ref('perm_kam_write'),
+                ref('perm_leads_read'), ref('perm_leads_write'),
+                ref('perm_opportunities_read'), ref('perm_opportunities_write'),
+                ref('perm_proposals_read'),
+                ref('perm_reports_read'),
+                ref('perm_tags_read'), ref('perm_tags_write'),
+                ref('perm_tasks_read'), ref('perm_tasks_write'),
+            ])]"/>
+        </record>
+
+        <!-- 3. Presales -->
+        <record id="role_presales" model="polo.rbac.role">
+            <field name="name">Presales</field>
+            <field name="code">presales</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_bid_manager"/>
+            <field name="description">Owns bid qualification, proposal work, documents, and compliance preparation.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'),
+                ref('perm_activities_read'), ref('perm_activities_write'),
+                ref('perm_bid_scores_read'), ref('perm_bid_scores_write'),
+                ref('perm_comments_read'), ref('perm_comments_write'),
+                ref('perm_companies_read'),
+                ref('perm_contacts_read'),
+                ref('perm_documents_read'), ref('perm_documents_write'),
+                ref('perm_files_read'), ref('perm_files_write'),
+                ref('perm_kam_read'), ref('perm_kam_write'),
+                ref('perm_opportunities_read'),
+                ref('perm_proposals_read'), ref('perm_proposals_write'),
+                ref('perm_reports_read'),
+                ref('perm_tags_read'), ref('perm_tags_write'),
+                ref('perm_tasks_read'), ref('perm_tasks_write'),
+            ])]"/>
+        </record>
+
+        <!-- 4. Finance -->
+        <record id="role_finance" model="polo.rbac.role">
+            <field name="name">Finance</field>
+            <field name="code">finance</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_viewer"/>
+            <field name="description">Reads commercial records and reporting.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'),
+                ref('perm_companies_read'),
+                ref('perm_contacts_read'),
+                ref('perm_reports_read'),
+                ref('perm_tags_read'),
+            ])]"/>
+        </record>
+
+        <!-- 5. Manager -->
+        <record id="role_manager" model="polo.rbac.role">
+            <field name="name">Manager</field>
+            <field name="code">manager</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_manager"/>
+            <field name="description">Manages commercial execution, team performance, and approvals.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'), ref('perm_activities_read'), ref('perm_agents_read'),
+                ref('perm_audit_log_read'), ref('perm_bid_scores_read'), ref('perm_comments_read'),
+                ref('perm_companies_read'), ref('perm_contacts_read'), ref('perm_custom_fields_read'),
+                ref('perm_custom_objects_read'), ref('perm_documents_read'), ref('perm_files_read'),
+                ref('perm_integrations_read'), ref('perm_kam_read'), ref('perm_leads_read'),
+                ref('perm_mcp_read'), ref('perm_opportunities_read'), ref('perm_proposals_read'),
+                ref('perm_reports_read'), ref('perm_service_desk_read'), ref('perm_settings_read'),
+                ref('perm_tags_read'), ref('perm_tasks_read'), ref('perm_territories_read'),
+                ref('perm_users_read'), ref('perm_webhooks_read'), ref('perm_workflows_read'),
+                ref('perm_activities_write'), ref('perm_bid_scores_write'), ref('perm_comments_write'),
+                ref('perm_kam_write'), ref('perm_leads_write'), ref('perm_opportunities_write'),
+                ref('perm_reports_write'), ref('perm_tags_write'), ref('perm_tasks_write'),
+                ref('perm_territories_write'), ref('perm_workflows_write'),
+            ])]"/>
+        </record>
+
+        <!-- 6. Executive -->
+        <record id="role_executive" model="polo.rbac.role">
+            <field name="name">Executive</field>
+            <field name="code">executive</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_manager"/>
+            <field name="description">Read-only executive visibility across CRM and audit data.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'), ref('perm_activities_read'), ref('perm_agents_read'),
+                ref('perm_audit_log_read'), ref('perm_bid_scores_read'), ref('perm_comments_read'),
+                ref('perm_companies_read'), ref('perm_contacts_read'), ref('perm_custom_fields_read'),
+                ref('perm_custom_objects_read'), ref('perm_documents_read'), ref('perm_files_read'),
+                ref('perm_integrations_read'), ref('perm_kam_read'), ref('perm_leads_read'),
+                ref('perm_mcp_read'), ref('perm_opportunities_read'), ref('perm_proposals_read'),
+                ref('perm_reports_read'), ref('perm_service_desk_read'), ref('perm_settings_read'),
+                ref('perm_tags_read'), ref('perm_tasks_read'), ref('perm_territories_read'),
+                ref('perm_users_read'), ref('perm_webhooks_read'), ref('perm_workflows_read'),
+            ])]"/>
+        </record>
+
+        <!-- 7. Service Desk -->
+        <record id="role_service_desk" model="polo.rbac.role">
+            <field name="name">Service Desk</field>
+            <field name="code">service_desk</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_cs"/>
+            <field name="description">Handles post-sale service cases and customer follow-up.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'),
+                ref('perm_activities_read'), ref('perm_activities_write'),
+                ref('perm_comments_read'), ref('perm_comments_write'),
+                ref('perm_companies_read'),
+                ref('perm_contacts_read'),
+                ref('perm_reports_read'),
+                ref('perm_service_desk_read'), ref('perm_service_desk_write'),
+                ref('perm_tags_read'), ref('perm_tags_write'),
+                ref('perm_tasks_read'), ref('perm_tasks_write'),
+            ])]"/>
+        </record>
+
+        <!-- 8. External Partner -->
+        <record id="role_external_partner" model="polo.rbac.role">
+            <field name="name">External Partner</field>
+            <field name="code">external_partner</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_viewer"/>
+            <field name="description">Restricted proposal collaboration access for approved partners.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_documents_read'),
+                ref('perm_proposals_read'),
+                ref('perm_tasks_read'),
+            ])]"/>
+        </record>
+
+        <!-- 9. Sales Manager (integrations:write stripped per SEC-01) -->
+        <record id="role_sales_manager" model="polo.rbac.role">
+            <field name="name">Sales Manager</field>
+            <field name="code">sales_manager</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_manager"/>
+            <field name="description">Manages the sales team; full CRM read/write + territory + reports + workflow.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'), ref('perm_activities_read'), ref('perm_agents_read'),
+                ref('perm_audit_log_read'), ref('perm_bid_scores_read'), ref('perm_comments_read'),
+                ref('perm_companies_read'), ref('perm_contacts_read'), ref('perm_custom_fields_read'),
+                ref('perm_custom_objects_read'), ref('perm_documents_read'), ref('perm_files_read'),
+                ref('perm_integrations_read'), ref('perm_kam_read'), ref('perm_leads_read'),
+                ref('perm_mcp_read'), ref('perm_opportunities_read'), ref('perm_proposals_read'),
+                ref('perm_reports_read'), ref('perm_service_desk_read'), ref('perm_settings_read'),
+                ref('perm_tags_read'), ref('perm_tasks_read'), ref('perm_territories_read'),
+                ref('perm_users_read'), ref('perm_webhooks_read'), ref('perm_workflows_read'),
+                ref('perm_accounts_write'), ref('perm_activities_write'), ref('perm_comments_write'),
+                ref('perm_contacts_write'), ref('perm_kam_write'), ref('perm_leads_write'),
+                ref('perm_opportunities_write'), ref('perm_reports_write'), ref('perm_tags_write'),
+                ref('perm_tasks_write'), ref('perm_territories_write'), ref('perm_workflows_write'),
+            ])]"/>
+        </record>
+
+        <!-- 10. Account Executive (integrations:write stripped per SEC-01) -->
+        <record id="role_account_executive" model="polo.rbac.role">
+            <field name="name">Account Executive</field>
+            <field name="code">account_executive</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_user"/>
+            <field name="description">Owns a set of accounts and opportunities; full CRM read/write on core objects.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'), ref('perm_accounts_write'),
+                ref('perm_activities_read'), ref('perm_activities_write'),
+                ref('perm_comments_read'), ref('perm_comments_write'),
+                ref('perm_companies_read'),
+                ref('perm_contacts_read'), ref('perm_contacts_write'),
+                ref('perm_kam_read'), ref('perm_kam_write'),
+                ref('perm_leads_read'), ref('perm_leads_write'),
+                ref('perm_opportunities_read'), ref('perm_opportunities_write'),
+                ref('perm_proposals_read'), ref('perm_proposals_write'),
+                ref('perm_reports_read'),
+                ref('perm_tags_read'), ref('perm_tags_write'),
+                ref('perm_tasks_read'), ref('perm_tasks_write'),
+            ])]"/>
+        </record>
+
+        <!-- 11. SDR (integrations:write stripped per SEC-01!) -->
+        <record id="role_sdr" model="polo.rbac.role">
+            <field name="name">SDR</field>
+            <field name="code">sdr</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_user"/>
+            <field name="description">Inbound/outbound lead development; limited to leads and early-stage pipeline.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'),
+                ref('perm_activities_read'), ref('perm_activities_write'),
+                ref('perm_comments_read'), ref('perm_comments_write'),
+                ref('perm_companies_read'),
+                ref('perm_contacts_read'), ref('perm_contacts_write'),
+                ref('perm_leads_read'), ref('perm_leads_write'),
+                ref('perm_tags_read'), ref('perm_tags_write'),
+                ref('perm_tasks_read'), ref('perm_tasks_write'),
+            ])]"/>
+        </record>
+
+        <!-- 12. Customer Success (integrations:write stripped per SEC-01) -->
+        <record id="role_customer_success" model="polo.rbac.role">
+            <field name="name">Customer Success</field>
+            <field name="code">customer_success</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_cs"/>
+            <field name="description">Post-sale relationship management; accounts, contacts, service, tasks.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'), ref('perm_accounts_write'),
+                ref('perm_activities_read'), ref('perm_activities_write'),
+                ref('perm_comments_read'), ref('perm_comments_write'),
+                ref('perm_companies_read'),
+                ref('perm_contacts_read'), ref('perm_contacts_write'),
+                ref('perm_kam_read'),
+                ref('perm_opportunities_read'),
+                ref('perm_reports_read'),
+                ref('perm_service_desk_read'), ref('perm_service_desk_write'),
+                ref('perm_tags_read'), ref('perm_tags_write'),
+                ref('perm_tasks_read'), ref('perm_tasks_write'),
+            ])]"/>
+        </record>
+
+        <!-- 13. Key Account Manager (Dedicated KAM Persona) -->
+        <record id="role_kam" model="polo.rbac.role">
+            <field name="name">Key Account Manager</field>
+            <field name="code">kam</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_kam"/>
+            <field name="legacy_aliases">KAM</field>
+            <field name="description">Dedicated Key Account Management: consultants, sessions, draft approvals, initiatives, and ABC handoffs.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'), ref('perm_accounts_write'),
+                ref('perm_activities_read'), ref('perm_activities_write'),
+                ref('perm_comments_read'), ref('perm_comments_write'),
+                ref('perm_companies_read'), ref('perm_companies_write'),
+                ref('perm_contacts_read'), ref('perm_contacts_write'),
+                ref('perm_documents_read'),
+                ref('perm_kam_read'), ref('perm_kam_write'),
+                ref('perm_opportunities_read'), ref('perm_opportunities_write'),
+                ref('perm_reports_read'),
+                ref('perm_tags_read'), ref('perm_tags_write'),
+                ref('perm_tasks_read'), ref('perm_tasks_write'),
+            ])]"/>
+        </record>
+
+        <!-- 14. Read-Only (Unified non-colliding viewer role; EXCLUDES audit-log:read & mcp:* per SEC-06!) -->
+        <record id="role_read_only" model="polo.rbac.role">
+            <field name="name">Read-Only</field>
+            <field name="code">read_only</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_viewer"/>
+            <field name="legacy_aliases">Read-only,viewer,member</field>
+            <field name="description">Unified read-only access to all non-MCP, non-audit resources (fixes Read-only/Read-Only collision).</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'), ref('perm_activities_read'), ref('perm_agents_read'),
+                ref('perm_bid_scores_read'), ref('perm_comments_read'), ref('perm_companies_read'),
+                ref('perm_contacts_read'), ref('perm_custom_fields_read'), ref('perm_custom_objects_read'),
+                ref('perm_documents_read'), ref('perm_files_read'), ref('perm_integrations_read'),
+                ref('perm_kam_read'), ref('perm_leads_read'), ref('perm_opportunities_read'),
+                ref('perm_proposals_read'), ref('perm_reports_read'), ref('perm_service_desk_read'),
+                ref('perm_settings_read'), ref('perm_tags_read'), ref('perm_tasks_read'),
+                ref('perm_territories_read'), ref('perm_users_read'), ref('perm_webhooks_read'),
+                ref('perm_workflows_read'),
+            ])]"/>
+        </record>
+
+        <!-- 15. Global Account Manager (Dedicated GAM Persona — SEC-01 hardened: excludes integrations:write) -->
+        <record id="role_gam" model="polo.rbac.role">
+            <field name="name">Global Account Manager</field>
+            <field name="code">gam</field>
+            <field name="is_system" eval="True"/>
+            <field name="odoo_group_id" ref="polo_core.group_polo_gam"/>
+            <field name="legacy_aliases">GAM</field>
+            <field name="description">Global Account Management across multi-country hierarchies, global contracts/rebates, cross-sell whitespace, QBR governance, bid piloting, and KAM oversight.</field>
+            <field name="permission_ids" eval="[(6, 0, [
+                ref('perm_accounts_read'), ref('perm_accounts_write'),
+                ref('perm_activities_read'), ref('perm_activities_write'),
+                ref('perm_agents_read'),
+                ref('perm_bid_scores_read'), ref('perm_bid_scores_write'),
+                ref('perm_comments_read'), ref('perm_comments_write'),
+                ref('perm_companies_read'), ref('perm_companies_write'),
+                ref('perm_contacts_read'), ref('perm_contacts_write'),
+                ref('perm_custom_fields_read'), ref('perm_custom_objects_read'),
+                ref('perm_documents_read'), ref('perm_documents_write'),
+                ref('perm_files_read'), ref('perm_files_write'),
+                ref('perm_integrations_read'),
+                ref('perm_kam_read'), ref('perm_kam_write'),
+                ref('perm_leads_read'), ref('perm_leads_write'),
+                ref('perm_mcp_read'),
+                ref('perm_opportunities_read'), ref('perm_opportunities_write'),
+                ref('perm_proposals_read'), ref('perm_proposals_write'),
+                ref('perm_reports_read'), ref('perm_reports_write'),
+                ref('perm_service_desk_read'),
+                ref('perm_settings_read'),
+                ref('perm_tags_read'), ref('perm_tags_write'),
+                ref('perm_tasks_read'), ref('perm_tasks_write'),
+                ref('perm_territories_read'), ref('perm_territories_write'),
+                ref('perm_users_read'),
+                ref('perm_webhooks_read'),
+                ref('perm_workflows_read'), ref('perm_workflows_write'),
+            ])]"/>
+        </record>
+    </data>
+</odoo>

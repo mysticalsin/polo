@@ -1,0 +1,31 @@
+# -*- coding: utf-8 -*-
+{
+    'name': 'Polo 360° Core (PreSales · GAM · KAM)',
+    'version': '18.0.1.0.0',
+    'category': 'Sales/CRM',
+    'summary': 'Multi-company foundation, unified RBAC (53 permissions x 15 roles incl. GAM & KAM), immutable audit log, API keys, GDPR Art. 17/20, and S2S internal API for Polo 360°.',
+    'author': 'Polo PreSales Engineering',
+    'website': 'https://github.com/mysticalsin/polo',
+    'license': 'LGPL-3',
+    'depends': [
+        'base',
+        'web',
+        'mail',
+        'bus',
+        'contacts',
+        'auth_oauth',
+        'portal',
+        'utm',
+    ],
+    'data': [
+        'security/polo_security.xml',
+        'security/ir.model.access.csv',
+        'data/polo_rbac_data.xml',
+        'data/polo_cron_data.xml',
+        'views/polo_core_menus.xml',
+        'views/polo_core_views.xml',
+    ],
+    'installable': True,
+    'application': False,
+    'auto_install': False,
+}

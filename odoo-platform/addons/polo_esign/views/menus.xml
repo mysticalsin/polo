@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <menuitem id="menu_polo_esign_root"
+              name="E-Signature"
+              parent="polo_core.menu_polo_root"
+              sequence="70"
+              groups="polo_core.group_polo_viewer"/>
+
+    <menuitem id="menu_polo_signature_requests"
+              name="Signature Requests"
+              parent="menu_polo_esign_root"
+              action="action_polo_signature_request"
+              sequence="10"/>
+
+    <menuitem id="menu_polo_document_templates"
+              name="Document Templates"
+              parent="menu_polo_esign_root"
+              action="action_polo_document_template"
+              sequence="20"/>
+</odoo>

@@ -1,0 +1,1144 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="polo_presales.Cockpit" owl="1">
+        <div class="o_polo_cockpit">
+            <!-- Top Header -->
+            <div class="o_polo_header">
+                <div>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <h1 class="o_polo_title">Polo 360° · PreSales, GAM &amp; KAM</h1>
+                        <t t-if="state.snapshot">
+                            <span class="o_polo_badge">
+                                <t t-if="state.snapshot.mode === 'accelerated'">Accelerated Mode</t>
+                                <t t-else="">Standalone Zero-Sidecar Mode</t>
+                            </span>
+                            <span class="o_polo_badge o_polo_badge_info">66 / 66 Features Native</span>
+                            <span class="text-muted small">
+                                <t t-esc="state.snapshot.company.name"/> · Bank:
+                                <span class="o_polo_code" t-esc="state.snapshot.company.hindsight_bank_id"/>
+                            </span>
+                        </t>
+                    </div>
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <button
+                        type="button"
+                        class="btn btn-outline-secondary"
+                        t-on-click="openSettings">
+                        <i class="fa fa-cog me-1"/>Settings
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-primary"
+                        t-att-disabled="state.loading || state.busy"
+                        t-on-click="loadSnapshot">
+                        <i class="fa fa-refresh me-1"/>Refresh
+                    </button>
+                </div>
+            </div>
+
+            <!-- 7 Full-Parity Navigation Tabs -->
+            <div class="o_polo_tabs" role="tablist">
+                <button
+                    type="button"
+                    role="tab"
+                    t-attf-class="o_polo_tab_btn {{ state.activeTab === 'overview' ? 'is-active' : '' }}"
+                    t-on-click="() => this.setTab('overview')">
+                    Overview &amp; Pipeline
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    t-attf-class="o_polo_tab_btn {{ state.activeTab === 'gam' ? 'is-active' : '' }}"
+                    t-on-click="() => this.setTab('gam')">
+                    GAM · Global Accounts
+                    <t t-if="state.snapshot and state.snapshot.kpis.global_accounts_count">
+                        (<t t-esc="state.snapshot.kpis.global_accounts_count"/>)
+                    </t>
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    t-attf-class="o_polo_tab_btn {{ state.activeTab === 'kam' ? 'is-active' : '' }}"
+                    t-on-click="() => this.setTab('kam')">
+                    KAM · Key Accounts
+                    <t t-if="state.snapshot and state.snapshot.kpis.pending_kam_drafts">
+                        (<t t-esc="state.snapshot.kpis.pending_kam_drafts"/>)
+                    </t>
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    t-attf-class="o_polo_tab_btn {{ state.activeTab === 'rfp' ? 'is-active' : '' }}"
+                    t-on-click="() => this.setTab('rfp')">
+                    RFP &amp; BidFacts
+                    <t t-if="state.snapshot and state.snapshot.kpis.pending_bid_facts">
+                        (<t t-esc="state.snapshot.kpis.pending_bid_facts"/>)
+                    </t>
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    t-attf-class="o_polo_tab_btn {{ state.activeTab === 'engagement' ? 'is-active' : '' }}"
+                    t-on-click="() => this.setTab('engagement')">
+                    CS · E-Sign · Comms
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    t-attf-class="o_polo_tab_btn {{ state.activeTab === 'memory_serum' ? 'is-active' : '' }}"
+                    t-on-click="() => this.setTab('memory_serum')">
+                    Memory &amp; SERUM
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    t-attf-class="o_polo_tab_btn {{ state.activeTab === 'features' ? 'is-active' : '' }}"
+                    t-on-click="() => this.setTab('features')">
+                    All 66 Polo Features
+                </button>
+            </div>
+
+            <!-- Error / Loading States -->
+            <div t-if="state.error" class="alert alert-danger" role="alert">
+                <t t-esc="state.error"/>
+            </div>
+
+            <div t-if="state.loading and !state.snapshot" class="o_polo_card text-center py-5">
+                <i class="fa fa-spinner fa-spin fa-2x mb-2"/>
+                <div class="text-muted">Loading live Polo 360° telemetry across PreSales, GAM, KAM &amp; CS...</div>
+            </div>
+
+            <!-- Main Content -->
+            <t t-if="state.snapshot">
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <!-- TAB 1: Overview & Pipeline                                  -->
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <div t-if="state.activeTab === 'overview'">
+                    <div class="o_polo_kpi_grid">
+                        <div class="o_polo_card o_polo_table_row_click" t-on-click="() => this.openModel('crm.lead', 'Open Opportunities', [['type', '=', 'opportunity']])">
+                            <div class="o_polo_kpi_label">Open Opportunities</div>
+                            <div class="o_polo_kpi_value" t-esc="state.snapshot.kpis.open_opportunities"/>
+                        </div>
+                        <div class="o_polo_card">
+                            <div class="o_polo_kpi_label">Open Pipeline Value</div>
+                            <div class="o_polo_kpi_value" t-esc="formatMicros(state.snapshot.kpis.total_value_micros)"/>
+                        </div>
+                        <div class="o_polo_card">
+                            <div class="o_polo_kpi_label">Weighted Pipeline</div>
+                            <div class="o_polo_kpi_value" t-esc="formatMicros(state.snapshot.kpis.weighted_value_micros)"/>
+                        </div>
+                        <div class="o_polo_card o_polo_table_row_click" t-on-click="() => this.setTab('gam')">
+                            <div class="o_polo_kpi_label">Global Accounts (GAM)</div>
+                            <div class="o_polo_kpi_value" t-esc="state.snapshot.kpis.global_accounts_count"/>
+                        </div>
+                        <div class="o_polo_card o_polo_table_row_click" t-on-click="() => this.setTab('kam')">
+                            <div class="o_polo_kpi_label">Key Accounts / Initiatives</div>
+                            <div class="o_polo_kpi_value">
+                                <t t-esc="state.snapshot.kpis.key_accounts_count"/> /
+                                <t t-esc="state.snapshot.kpis.active_kam_initiatives"/>
+                            </div>
+                        </div>
+                        <div class="o_polo_card o_polo_table_row_click" t-on-click="() => this.setTab('gam')">
+                            <div class="o_polo_kpi_label">Active Contracts · QBRs</div>
+                            <div class="o_polo_kpi_value">
+                                <t t-esc="state.snapshot.kpis.active_contracts_count"/> ·
+                                <t t-esc="state.snapshot.kpis.upcoming_qbr_count"/>
+                            </div>
+                        </div>
+                        <div class="o_polo_card o_polo_table_row_click" t-on-click="() => this.setTab('rfp')">
+                            <div class="o_polo_kpi_label">Pending BidFacts</div>
+                            <div class="o_polo_kpi_value" t-esc="state.snapshot.kpis.pending_bid_facts"/>
+                        </div>
+                        <div class="o_polo_card o_polo_table_row_click" t-on-click="() => this.setTab('engagement')">
+                            <div class="o_polo_kpi_label">Active Subs · Cases · E-Sign</div>
+                            <div class="o_polo_kpi_value">
+                                <t t-esc="state.snapshot.kpis.active_subscriptions"/> ·
+                                <t t-esc="state.snapshot.kpis.open_service_cases"/> ·
+                                <t t-esc="state.snapshot.kpis.pending_signatures"/>
+                            </div>
+                        </div>
+                        <div class="o_polo_card o_polo_table_row_click" t-on-click="() => this.setTab('memory_serum')">
+                            <div class="o_polo_kpi_label">MemOS Traces · Workflows</div>
+                            <div class="o_polo_kpi_value">
+                                <t t-esc="state.snapshot.kpis.memos_traces"/> ·
+                                <t t-esc="state.snapshot.kpis.active_workflows"/>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 7-Stage Pipeline Bars -->
+                    <div class="o_polo_card mb-4">
+                        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                            <h3 class="h5 mb-0">7-Stage Pre-Sales Pipeline</h3>
+                            <button
+                                type="button"
+                                class="btn btn-sm btn-outline-primary"
+                                t-on-click="() => this.openModel('crm.lead', 'CRM Opportunities', [['type', '=', 'opportunity']])">
+                                Open Full Pipeline
+                            </button>
+                        </div>
+                        <t t-if="state.snapshot.stages.length">
+                            <div t-foreach="state.snapshot.stages" t-as="st" t-key="st.id" class="o_polo_stage_row">
+                                <div class="text-truncate fw-semibold">
+                                    <t t-esc="st.name"/>
+                                    <span class="text-muted small ms-1">(<t t-esc="st.count"/>)</span>
+                                </div>
+                                <div class="o_polo_stage_track">
+                                    <div
+                                        class="o_polo_stage_fill"
+                                        t-attf-style="width: {{ stageWidthPct(st.value_micros) }}%;"/>
+                                </div>
+                                <div class="text-end fw-semibold" t-esc="formatMicros(st.value_micros)"/>
+                            </div>
+                        </t>
+                        <div t-else="" class="text-muted">No CRM opportunities yet for this company.</div>
+                    </div>
+
+                    <!-- Live Opportunities Table -->
+                    <div class="o_polo_card">
+                        <h3 class="h5 mb-3">Live CRM Opportunities</h3>
+                        <div class="table-responsive" t-if="state.snapshot.opportunities.length">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Code</th>
+                                        <th>Opportunity</th>
+                                        <th>Account</th>
+                                        <th>Stage</th>
+                                        <th class="text-end">Value</th>
+                                        <th class="text-end">Prob.</th>
+                                        <th>NDA Tier</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr
+                                        t-foreach="state.snapshot.opportunities"
+                                        t-as="opp"
+                                        t-key="opp.id"
+                                        class="o_polo_table_row_click"
+                                        t-on-click="() => this.openOpportunity(opp.id)">
+                                        <td><span class="o_polo_code" t-esc="opp.opp_code"/></td>
+                                        <td class="fw-semibold" t-esc="opp.name"/>
+                                        <td t-esc="opp.partner_name or '—'"/>
+                                        <td t-esc="opp.stage_name"/>
+                                        <td class="text-end" t-esc="formatMicros(opp.value_micros)"/>
+                                        <td class="text-end"><t t-esc="opp.probability"/>%</td>
+                                        <td>
+                                            <span
+                                                t-attf-class="o_polo_badge {{ opp.nda_tier === 'tier_d_no_ai' ? 'o_polo_badge_danger' : '' }}"
+                                                t-esc="opp.nda_tier"/>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div t-else="" class="text-muted">No opportunities found. Create one in CRM to see it live here.</div>
+                    </div>
+                </div>
+
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <!-- TAB 2: GAM · Global Accounts                                -->
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <div t-if="state.activeTab === 'gam'">
+                    <!-- Quick Launchers -->
+                    <div class="o_polo_launcher_bar mb-4">
+                        <button type="button" class="btn btn-sm btn-primary" t-on-click="() => this.openAction('polo_kam.action_polo_gam_accounts')">
+                            Global Accounts Portfolio
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.contract.agreement', 'Global Contracts &amp; Rebates')">
+                            Global Contracts (<t t-esc="state.snapshot.kpis.active_contracts_count"/>)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.governance.meeting', 'QBR &amp; Governance Comitology')">
+                            QBR Governance
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.cross.sell', 'Cross-Sell Whitespace Matrix')">
+                            Cross-Sell Whitespace
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.buying.signal', 'Buying Signals')">
+                            Buying Signals (<t t-esc="state.snapshot.kpis.open_buying_signals"/>)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.sales.toolkit', 'Sales Enablement Toolkits')">
+                            Sales Toolkits (<t t-esc="state.snapshot.gam.sales_toolkits_count"/>)
+                        </button>
+                    </div>
+
+                    <!-- Global & Top Accounts Hierarchy Rollup Table -->
+                    <div class="o_polo_card mb-4">
+                        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                            <h3 class="h5 mb-0">Global &amp; Strategic Accounts (Multi-Country Parent–Subsidiary Rollup)</h3>
+                            <span class="text-muted small">Click any account to open its native Odoo GAM &amp; KAM form.</span>
+                        </div>
+                        <div class="table-responsive" t-if="state.snapshot.gam.global_accounts.length">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Account</th>
+                                        <th>Scope / Tier</th>
+                                        <th>GAM Owner</th>
+                                        <th>Countries</th>
+                                        <th class="text-end">Subsidiaries</th>
+                                        <th class="text-end">Rolled-Up Pipeline</th>
+                                        <th class="text-end">Open Init.</th>
+                                        <th class="text-end">Active Contracts</th>
+                                        <th class="text-end">Whitespace</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr
+                                        t-foreach="state.snapshot.gam.global_accounts"
+                                        t-as="acc"
+                                        t-key="acc.id"
+                                        class="o_polo_table_row_click"
+                                        t-on-click="() => this.openRecord('res.partner', acc.id)">
+                                        <td class="fw-semibold">
+                                            <t t-esc="acc.name"/>
+                                            <span t-if="acc.is_global_account" class="o_polo_badge ms-1">GAM</span>
+                                        </td>
+                                        <td>
+                                            <span class="o_polo_code" t-esc="acc.gam_region_scope"/> ·
+                                            <span t-esc="acc.account_tier"/>
+                                        </td>
+                                        <td t-esc="acc.global_account_owner or '—'"/>
+                                        <td><span class="o_polo_code" t-esc="acc.global_countries_summary or '—'"/></td>
+                                        <td class="text-end" t-esc="acc.global_subsidiary_count"/>
+                                        <td class="text-end fw-semibold" t-esc="formatMicros(acc.global_open_pipeline_micros)"/>
+                                        <td class="text-end" t-esc="acc.global_open_initiatives_count"/>
+                                        <td class="text-end" t-esc="acc.global_active_contracts_count"/>
+                                        <td class="text-end" t-esc="formatMicros(acc.global_whitespace_arr_micros)"/>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div t-else="" class="text-muted">No Global or Top accounts flagged yet. Flag any company as Global Account (GAM) to see multi-country rollups.</div>
+                    </div>
+
+                    <!-- Contracts & QBR Governance -->
+                    <div class="o_polo_split_grid mb-4">
+                        <div class="o_polo_card">
+                            <h3 class="h5 mb-3">Global Contracts &amp; Rebates</h3>
+                            <div class="table-responsive" t-if="state.snapshot.gam.contracts.length">
+                                <table class="table table-hover table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Contract</th>
+                                            <th>Account</th>
+                                            <th>Type</th>
+                                            <th class="text-end">Rebate</th>
+                                            <th>Next Review</th>
+                                            <th>Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr
+                                            t-foreach="state.snapshot.gam.contracts"
+                                            t-as="ct"
+                                            t-key="ct.id"
+                                            class="o_polo_table_row_click"
+                                            t-on-click="() => this.openRecord('polo.contract.agreement', ct.id)">
+                                            <td class="fw-semibold" t-esc="ct.name"/>
+                                            <td t-esc="ct.partner_name"/>
+                                            <td><span class="o_polo_code" t-esc="ct.contract_type"/></td>
+                                            <td class="text-end" t-esc="formatBpsPct(ct.global_rebate_bps)"/>
+                                            <td t-esc="formatDateShort(ct.next_review_date)"/>
+                                            <td><span class="o_polo_badge" t-esc="ct.status"/></td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div t-else="" class="text-muted">No global contract agreements recorded yet.</div>
+                        </div>
+
+                        <div class="o_polo_card">
+                            <h3 class="h5 mb-3">QBR &amp; Governance Comitology</h3>
+                            <div class="table-responsive" t-if="state.snapshot.gam.governance_meetings.length">
+                                <table class="table table-hover table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Meeting</th>
+                                            <th>Account</th>
+                                            <th>Type</th>
+                                            <th>Date</th>
+                                            <th class="text-end">Open Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr
+                                            t-foreach="state.snapshot.gam.governance_meetings"
+                                            t-as="mt"
+                                            t-key="mt.id"
+                                            class="o_polo_table_row_click"
+                                            t-on-click="() => this.openRecord('polo.governance.meeting', mt.id)">
+                                            <td class="fw-semibold" t-esc="mt.title"/>
+                                            <td t-esc="mt.partner_name"/>
+                                            <td><span class="o_polo_code" t-esc="mt.meeting_type"/></td>
+                                            <td t-esc="formatDateShort(mt.held_at)"/>
+                                            <td class="text-end" t-esc="mt.open_actions_count"/>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div t-else="" class="text-muted">No QBR or comitology meetings logged yet.</div>
+                        </div>
+                    </div>
+
+                    <!-- Cross-Sell Whitespace & Buying Signals -->
+                    <div class="o_polo_split_grid">
+                        <div class="o_polo_card">
+                            <h3 class="h5 mb-3">Cross-Sell Whitespace Matrix</h3>
+                            <div class="table-responsive" t-if="state.snapshot.gam.cross_sell.length">
+                                <table class="table table-hover table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Offer</th>
+                                            <th>Account</th>
+                                            <th>Practice</th>
+                                            <th class="text-end">Est. Value</th>
+                                            <th>Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr
+                                            t-foreach="state.snapshot.gam.cross_sell"
+                                            t-as="cs"
+                                            t-key="cs.id"
+                                            class="o_polo_table_row_click"
+                                            t-on-click="() => this.openRecord('polo.cross.sell', cs.id)">
+                                            <td class="fw-semibold" t-esc="cs.offer_name"/>
+                                            <td t-esc="cs.partner_name"/>
+                                            <td t-esc="cs.competency"/>
+                                            <td class="text-end fw-semibold" t-esc="formatMicros(cs.estimated_value_micros)"/>
+                                            <td><span class="o_polo_badge" t-esc="cs.status"/></td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div t-else="" class="text-muted">No cross-sell whitespace items yet.</div>
+                        </div>
+
+                        <div class="o_polo_card">
+                            <h3 class="h5 mb-3">Live Buying Signals</h3>
+                            <div class="table-responsive" t-if="state.snapshot.gam.buying_signals.length">
+                                <table class="table table-hover table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Signal</th>
+                                            <th>Account</th>
+                                            <th>Source</th>
+                                            <th>Trust</th>
+                                            <th>Date</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr
+                                            t-foreach="state.snapshot.gam.buying_signals"
+                                            t-as="sig"
+                                            t-key="sig.id"
+                                            class="o_polo_table_row_click"
+                                            t-on-click="() => this.openRecord('polo.buying.signal', sig.id)">
+                                            <td class="fw-semibold" t-esc="sig.title"/>
+                                            <td t-esc="sig.partner_name"/>
+                                            <td><span class="o_polo_code" t-esc="sig.source"/></td>
+                                            <td><span class="o_polo_badge" t-esc="sig.trust_badge"/></td>
+                                            <td t-esc="formatDateShort(sig.signal_date)"/>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div t-else="" class="text-muted">No buying signals detected yet.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <!-- TAB 3: KAM · Key Accounts                                   -->
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <div t-if="state.activeTab === 'kam'">
+                    <div class="o_polo_launcher_bar mb-4">
+                        <button type="button" class="btn btn-sm btn-primary" t-on-click="() => this.openAction('polo_kam.action_polo_kam_accounts')">
+                            Key &amp; Top Accounts (<t t-esc="state.snapshot.kpis.key_accounts_count"/>)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.kam.initiative', 'KAM Initiatives')">
+                            Initiatives (<t t-esc="state.snapshot.kpis.active_kam_initiatives"/> active)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.kam.session', 'KAM Sessions')">
+                            Sessions
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.kam.session.draft', 'Pending Session Drafts')">
+                            Drafts (<t t-esc="state.snapshot.kpis.pending_kam_drafts"/>)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.kam.handoff', 'ABC/OM Handoffs')">
+                            ABC/OM Handoffs
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.kam.consultant', 'Deployed Consultants')">
+                            Consultants (<t t-esc="state.snapshot.kam.consultants_count"/>)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.kam.prospection', 'KAM Prospections')">
+                            Prospections (<t t-esc="state.snapshot.kam.prospections_count"/>)
+                        </button>
+                    </div>
+
+                    <!-- 4-Stage KAM Initiatives -->
+                    <div class="o_polo_card mb-4">
+                        <h3 class="h5 mb-3">4-Stage KAM Initiatives (Initiative → Lead → Opportunity + ABC Handoff)</h3>
+                        <div class="table-responsive" t-if="state.snapshot.kam.initiatives.length">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Initiative</th>
+                                        <th>Account</th>
+                                        <th>Stage</th>
+                                        <th>Priority</th>
+                                        <th class="text-end">Est. Value</th>
+                                        <th>Owner</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr
+                                        t-foreach="state.snapshot.kam.initiatives"
+                                        t-as="init"
+                                        t-key="init.id"
+                                        class="o_polo_table_row_click"
+                                        t-on-click="() => this.openRecord('polo.kam.initiative', init.id)">
+                                        <td class="fw-semibold" t-esc="init.title"/>
+                                        <td t-esc="init.partner_name"/>
+                                        <td><span class="o_polo_badge" t-esc="init.stage"/></td>
+                                        <td><span class="o_polo_code" t-esc="init.priority"/></td>
+                                        <td class="text-end fw-semibold" t-esc="formatMicros(init.estimated_value_micros)"/>
+                                        <td t-esc="init.owner_name or '—'"/>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div t-else="" class="text-muted">No KAM initiatives recorded yet for this company.</div>
+                    </div>
+
+                    <!-- Pending Draft Approvals & ABC/OM Handoffs -->
+                    <div class="o_polo_split_grid mb-4">
+                        <div class="o_polo_card">
+                            <h3 class="h5 mb-3">Pending Human-Only Session Draft Approvals</h3>
+                            <t t-if="state.snapshot.kam.drafts.length">
+                                <div
+                                    t-foreach="state.snapshot.kam.drafts"
+                                    t-as="draft"
+                                    t-key="draft.id"
+                                    class="border rounded p-3 mb-3">
+                                    <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+                                        <div>
+                                            <div class="fw-bold" t-esc="draft.session_title or ('Draft #' + draft.id)"/>
+                                            <div class="text-muted small">
+                                                <t t-esc="draft.partner_name"/> ·
+                                                <t t-esc="draft.initiative_count"/> initiative(s),
+                                                <t t-esc="draft.task_count"/> task(s)
+                                            </div>
+                                        </div>
+                                        <span class="o_polo_badge o_polo_badge_warn" t-esc="draft.status"/>
+                                    </div>
+                                    <p class="small mb-3 mt-2" t-if="draft.summary" t-esc="draft.summary"/>
+                                    <div class="d-flex gap-2">
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm btn-success"
+                                            t-att-disabled="state.busy"
+                                            t-on-click="() => this.approveKamDraft(draft.id)">
+                                            Approve &amp; Commit
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm btn-outline-danger"
+                                            t-att-disabled="state.busy"
+                                            t-on-click="() => this.rejectKamDraft(draft.id)">
+                                            Reject
+                                        </button>
+                                    </div>
+                                </div>
+                            </t>
+                            <div t-else="" class="text-muted">No pending KAM session drafts awaiting human approval.</div>
+                        </div>
+
+                        <div class="o_polo_card">
+                            <h3 class="h5 mb-3">ABC / OM Opportunity Handoffs</h3>
+                            <div class="table-responsive" t-if="state.snapshot.kam.handoffs.length">
+                                <table class="table table-hover table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Initiative</th>
+                                            <th>Account</th>
+                                            <th>Opp Code</th>
+                                            <th>Status</th>
+                                            <th>External Ref</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr
+                                            t-foreach="state.snapshot.kam.handoffs"
+                                            t-as="hf"
+                                            t-key="hf.id"
+                                            class="o_polo_table_row_click"
+                                            t-on-click="() => this.openRecord('polo.kam.handoff', hf.id)">
+                                            <td class="fw-semibold" t-esc="hf.initiative_title"/>
+                                            <td t-esc="hf.partner_name"/>
+                                            <td><span class="o_polo_code" t-esc="hf.opp_code or '—'"/></td>
+                                            <td><span class="o_polo_badge" t-esc="hf.status"/></td>
+                                            <td><span class="o_polo_code" t-esc="hf.external_ref or 'pending'"/></td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div t-else="" class="text-muted">No ABC/OM handoffs minted yet.</div>
+                        </div>
+                    </div>
+
+                    <!-- Key & Top Accounts Directory -->
+                    <div class="o_polo_card">
+                        <h3 class="h5 mb-3">Key &amp; Top Accounts Directory</h3>
+                        <div class="table-responsive" t-if="state.snapshot.kam.key_accounts.length">
+                            <table class="table table-hover table-sm align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Account</th>
+                                        <th>Tier</th>
+                                        <th>KAM Status</th>
+                                        <th>Owner Model</th>
+                                        <th>KAM Owner</th>
+                                        <th class="text-end">Consultants</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr
+                                        t-foreach="state.snapshot.kam.key_accounts"
+                                        t-as="ka"
+                                        t-key="ka.id"
+                                        class="o_polo_table_row_click"
+                                        t-on-click="() => this.openRecord('res.partner', ka.id)">
+                                        <td class="fw-semibold" t-esc="ka.name"/>
+                                        <td><span class="o_polo_badge" t-esc="ka.account_tier"/></td>
+                                        <td><span class="o_polo_code" t-esc="ka.kam_status"/></td>
+                                        <td t-esc="ka.kam_owner_model or '—'"/>
+                                        <td t-esc="ka.key_account_owner or '—'"/>
+                                        <td class="text-end" t-esc="ka.consultants_count"/>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div t-else="" class="text-muted">No Key or Top accounts designated yet.</div>
+                    </div>
+                </div>
+
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <!-- TAB 4: RFP & BidFacts                                       -->
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <div t-if="state.activeTab === 'rfp'">
+                    <div class="o_polo_launcher_bar mb-4">
+                        <button type="button" class="btn btn-sm btn-primary" t-on-click="() => this.openModel('polo.bid.workspace', 'Bid Workspaces')">
+                            Bid Workspaces
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.proposal', 'Proposals Composer')">
+                            Proposals
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.compliance.row', 'Compliance Matrix')">
+                            Compliance Matrix
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.reference', 'Reference Library &amp; Spotlight Ref')">
+                            Reference Library
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.rfp.orchestration', 'RFP Orchestrations')">
+                            RFP Pipelines
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.bid.score', 'Bid/No-Bid 10-Criteria Matrix')">
+                            Bid/No-Bid Matrix
+                        </button>
+                    </div>
+
+                    <!-- ADR-0004 Noisy-OR Quick-Scorer & NDA Tier-D Guard -->
+                    <div class="o_polo_card mb-4">
+                        <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                            <h3 class="h5 mb-0">Pure-Python ADR-0004 Noisy-OR Evidence Scorer</h3>
+                            <span class="o_polo_badge o_polo_badge_danger">NDA Tier-D Fail-Closed Guard Active</span>
+                        </div>
+                        <div class="row g-2 align-items-center">
+                            <div class="col-md-6">
+                                <input
+                                    type="text"
+                                    class="form-control form-control-sm"
+                                    placeholder="Comma-separated evidence weights (0..1), e.g. 0.95, 0.85"
+                                    t-model="state.noisyOrInput"/>
+                            </div>
+                            <div class="col-md-3">
+                                <button
+                                    type="button"
+                                    class="btn btn-sm btn-outline-primary w-100"
+                                    t-att-disabled="state.busy"
+                                    t-on-click="runNoisyOrScorer">
+                                    Compute Noisy-OR Score
+                                </button>
+                            </div>
+                            <div class="col-md-3" t-if="state.noisyOrResult">
+                                <span class="o_polo_badge">
+                                    <t t-esc="state.noisyOrResult.band"/> · <t t-esc="state.noisyOrResult.pct"/>% (<t t-esc="state.noisyOrResult.bps"/> bps)
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Live BidFacts Queue -->
+                    <div class="o_polo_card">
+                        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                            <h3 class="h5 mb-0">Human-Gated BidFacts Review Queue (ADR-0003 / ADR-0004)</h3>
+                            <span class="text-muted small">Only human reviewers can Accept or Dismiss proposed claims.</span>
+                        </div>
+                        <div class="table-responsive" t-if="state.snapshot.bid_facts.length">
+                            <table class="table align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Claim</th>
+                                        <th>Status</th>
+                                        <th>Band / Conf.</th>
+                                        <th>Evidence Kinds</th>
+                                        <th class="text-end">Human Decision</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr t-foreach="state.snapshot.bid_facts" t-as="fact" t-key="fact.id">
+                                        <td class="o_polo_table_row_click" t-on-click="() => this.openRecord('polo.bid.fact', fact.id)">
+                                            <div class="fw-semibold" t-esc="fact.claim_text"/>
+                                            <div class="text-muted small" t-if="fact.workspace_name" t-esc="fact.workspace_name"/>
+                                        </td>
+                                        <td>
+                                            <span
+                                                t-attf-class="o_polo_badge {{ fact.status === 'PROPOSED' ? 'o_polo_badge_warn' : (fact.status === 'DISMISSED' ? 'o_polo_badge_danger' : '') }}"
+                                                t-esc="fact.status"/>
+                                        </td>
+                                        <td>
+                                            <strong t-esc="fact.band"/> · <t t-esc="fact.confidence"/>%
+                                        </td>
+                                        <td>
+                                            <span class="o_polo_code" t-esc="(fact.evidence_kinds || []).join(', ') or '—'"/>
+                                        </td>
+                                        <td class="text-end">
+                                            <t t-if="fact.status === 'PROPOSED'">
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm btn-success me-1"
+                                                    t-att-disabled="state.busy"
+                                                    t-on-click="() => this.acceptBidFact(fact.id)">
+                                                    Accept
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm btn-outline-danger"
+                                                    t-att-disabled="state.busy"
+                                                    t-on-click="() => this.dismissBidFact(fact.id)">
+                                                    Dismiss
+                                                </button>
+                                            </t>
+                                            <span t-else="" class="text-muted small">Decided</span>
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div t-else="" class="text-muted">No BidFacts recorded yet for this company.</div>
+                    </div>
+                </div>
+
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <!-- TAB 5: CS · E-Sign · Comms                                  -->
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <div t-if="state.activeTab === 'engagement'">
+                    <div class="o_polo_launcher_bar mb-4">
+                        <button type="button" class="btn btn-sm btn-primary" t-on-click="() => this.openModel('polo.cs.subscription', 'Customer Success Subscriptions')">
+                            Subscriptions (<t t-esc="state.snapshot.kpis.active_subscriptions"/>)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.cs.health.score', 'Account Health Scores')">
+                            Health Scores
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.service.case', 'Service Desk SLA Cases')">
+                            Service Cases (<t t-esc="state.snapshot.kpis.open_service_cases"/>)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.signature.request', 'E-Signature Requests')">
+                            E-Sign (<t t-esc="state.snapshot.kpis.pending_signatures"/> pending)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.document.template', 'Document Templates')">
+                            Document Templates
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.booking.page', 'Public Booking Pages')">
+                            Booking Pages (<t t-esc="state.snapshot.engagement.booking_pages_count"/>)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.workflow', 'Workflow Automation')">
+                            Workflows (<t t-esc="state.snapshot.engagement.workflows_count"/>)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.webhook.subscription', 'Outbound Webhooks')">
+                            Webhooks (<t t-esc="state.snapshot.engagement.webhooks_count"/>)
+                        </button>
+                    </div>
+
+                    <div class="o_polo_split_grid mb-4">
+                        <!-- Subscriptions -->
+                        <div class="o_polo_card">
+                            <h3 class="h5 mb-3">Customer Success Subscriptions &amp; ARR</h3>
+                            <div class="table-responsive" t-if="state.snapshot.engagement.subscriptions.length">
+                                <table class="table table-hover table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Account</th>
+                                            <th>Plan</th>
+                                            <th class="text-end">ARR</th>
+                                            <th>Renewal</th>
+                                            <th>Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr
+                                            t-foreach="state.snapshot.engagement.subscriptions"
+                                            t-as="sub"
+                                            t-key="sub.id"
+                                            class="o_polo_table_row_click"
+                                            t-on-click="() => this.openRecord('polo.cs.subscription', sub.id)">
+                                            <td class="fw-semibold" t-esc="sub.partner_name"/>
+                                            <td t-esc="sub.plan_name"/>
+                                            <td class="text-end fw-semibold" t-esc="formatMicros(sub.arr_micros)"/>
+                                            <td t-esc="formatDateShort(sub.renewal_date)"/>
+                                            <td><span class="o_polo_badge" t-esc="sub.status"/></td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div t-else="" class="text-muted">No Customer Success subscriptions recorded yet.</div>
+                        </div>
+
+                        <!-- Health Scores -->
+                        <div class="o_polo_card">
+                            <h3 class="h5 mb-3">Account Health Scores</h3>
+                            <div class="table-responsive" t-if="state.snapshot.engagement.health_scores.length">
+                                <table class="table table-hover table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Account</th>
+                                            <th class="text-end">Score</th>
+                                            <th>Band</th>
+                                            <th>Computed</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr
+                                            t-foreach="state.snapshot.engagement.health_scores"
+                                            t-as="hs"
+                                            t-key="hs.id"
+                                            class="o_polo_table_row_click"
+                                            t-on-click="() => this.openRecord('polo.cs.health.score', hs.id)">
+                                            <td class="fw-semibold" t-esc="hs.partner_name"/>
+                                            <td class="text-end fw-bold"><t t-esc="hs.score"/> / 100</td>
+                                            <td>
+                                                <span
+                                                    t-attf-class="o_polo_badge {{ hs.band === 'critical' ? 'o_polo_badge_danger' : (hs.band === 'at_risk' ? 'o_polo_badge_warn' : '') }}"
+                                                    t-esc="hs.band"/>
+                                            </td>
+                                            <td t-esc="formatDateShort(hs.computed_at)"/>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div t-else="" class="text-muted">No health score snapshots computed yet.</div>
+                        </div>
+                    </div>
+
+                    <div class="o_polo_split_grid mb-4">
+                        <!-- Service Desk Cases -->
+                        <div class="o_polo_card">
+                            <h3 class="h5 mb-3">Service Desk SLA Cases</h3>
+                            <div class="table-responsive" t-if="state.snapshot.engagement.service_cases.length">
+                                <table class="table table-hover table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Case</th>
+                                            <th>Subject</th>
+                                            <th>Account</th>
+                                            <th>Priority</th>
+                                            <th>Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr
+                                            t-foreach="state.snapshot.engagement.service_cases"
+                                            t-as="sc"
+                                            t-key="sc.id"
+                                            class="o_polo_table_row_click"
+                                            t-on-click="() => this.openRecord('polo.service.case', sc.id)">
+                                            <td><span class="o_polo_code" t-esc="sc.case_number"/></td>
+                                            <td class="fw-semibold">
+                                                <t t-esc="sc.name"/>
+                                                <span t-if="sc.is_sla_breached" class="o_polo_badge o_polo_badge_danger ms-1">SLA</span>
+                                            </td>
+                                            <td t-esc="sc.partner_name"/>
+                                            <td><span class="o_polo_code" t-esc="sc.priority"/></td>
+                                            <td><span class="o_polo_badge" t-esc="sc.status"/></td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div t-else="" class="text-muted">No Service Desk cases yet.</div>
+                        </div>
+
+                        <!-- E-Signature Requests -->
+                        <div class="o_polo_card">
+                            <h3 class="h5 mb-3">E-Signature Envelopes</h3>
+                            <div class="table-responsive" t-if="state.snapshot.engagement.signatures.length">
+                                <table class="table table-hover table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th>Envelope</th>
+                                            <th>Account</th>
+                                            <th>Provider</th>
+                                            <th class="text-end">Signers</th>
+                                            <th>Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr
+                                            t-foreach="state.snapshot.engagement.signatures"
+                                            t-as="sr"
+                                            t-key="sr.id"
+                                            class="o_polo_table_row_click"
+                                            t-on-click="() => this.openRecord('polo.signature.request', sr.id)">
+                                            <td class="fw-semibold" t-esc="sr.name"/>
+                                            <td t-esc="sr.partner_name or '—'"/>
+                                            <td><span class="o_polo_code" t-esc="sr.provider"/></td>
+                                            <td class="text-end" t-esc="sr.signer_count"/>
+                                            <td><span class="o_polo_badge" t-esc="sr.status"/></td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div t-else="" class="text-muted">No E-Signature requests created yet.</div>
+                        </div>
+                    </div>
+
+                    <!-- Built-in Public HTTP Endpoints -->
+                    <div class="o_polo_card">
+                        <h3 class="h5 mb-2">Built-In Public Zero-Sidecar Endpoints</h3>
+                        <div class="d-flex flex-wrap gap-3 small">
+                            <div><strong>Booking:</strong> <span class="o_polo_code">GET/POST /polo/book/&lt;slug&gt;</span></div>
+                            <div><strong>E-Sign:</strong> <span class="o_polo_code">GET/POST /polo/sign/&lt;token&gt;</span></div>
+                            <div><strong>Fail-Closed HMAC NPS:</strong> <span class="o_polo_code">GET/POST /polo/nps/&lt;token&gt;</span></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <!-- TAB 6: Memory & SERUM                                       -->
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <div t-if="state.activeTab === 'memory_serum'" class="o_polo_split_grid">
+                    <!-- Inline MemOS / Hindsight Retain & Recall Workbench -->
+                    <div class="o_polo_card">
+                        <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+                            <h3 class="h5 mb-0">MemOS / Hindsight Memory Workbench</h3>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.memos.trace', 'MemOS Traces')">
+                                Traces (<t t-esc="state.snapshot.kpis.memos_traces"/>)
+                            </button>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-semibold small">Retain PII-Scrubbed Memory</label>
+                            <textarea
+                                class="form-control mb-2"
+                                rows="3"
+                                placeholder="Enter bid lesson or account insight (7-rule PII scrubber runs automatically; Tier-D fails closed)..."
+                                t-model="state.memoryContent"/>
+                            <div class="row g-2 mb-2">
+                                <div class="col-7">
+                                    <input
+                                        type="text"
+                                        class="form-control form-control-sm"
+                                        placeholder="Tags (comma-separated, no @ emails)"
+                                        t-model="state.memoryTags"/>
+                                </div>
+                                <div class="col-5">
+                                    <select class="form-select form-select-sm" t-model="state.memoryNdaTier">
+                                        <option value="standard">NDA Standard</option>
+                                        <option value="public">NDA Public</option>
+                                        <option value="strict">NDA Strict</option>
+                                        <option value="tier_d_no_ai">Tier-D (Blocked)</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                class="btn btn-sm btn-primary"
+                                t-att-disabled="state.busy"
+                                t-on-click="retainMemory">
+                                Retain Memory
+                            </button>
+                        </div>
+
+                        <hr/>
+
+                        <div>
+                            <label class="form-label fw-semibold small">Recall Scoped Memories</label>
+                            <div class="input-group input-group-sm mb-2">
+                                <input
+                                    type="text"
+                                    class="form-control"
+                                    placeholder="Search retained traces, policies, and beliefs..."
+                                    t-model="state.memoryQuery"/>
+                                <button
+                                    type="button"
+                                    class="btn btn-outline-primary"
+                                    t-att-disabled="state.busy"
+                                    t-on-click="recallMemory">
+                                    Recall
+                                </button>
+                            </div>
+                            <div t-if="state.memoryNotice" class="small text-muted mb-2" t-esc="state.memoryNotice"/>
+                            <div t-if="state.memoryResults.length" class="d-flex flex-column gap-2">
+                                <div
+                                    t-foreach="state.memoryResults"
+                                    t-as="hit"
+                                    t-key="hit.source_model + '_' + hit.id"
+                                    class="border rounded p-2 small">
+                                    <div class="d-flex justify-content-between mb-1">
+                                        <span class="o_polo_code" t-esc="hit.tier + ' · ' + (hit.sync_state || 'local')"/>
+                                        <span class="text-muted">score: <t t-esc="hit.score"/></span>
+                                    </div>
+                                    <div t-esc="hit.content"/>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- SERUM Governance, Crews, EU AI Act & 34-Tool MCP -->
+                    <div class="o_polo_card">
+                        <h3 class="h5 mb-3">SERUM AI Governance, Crews &amp; 34-Tool MCP</h3>
+                        <table class="table table-sm mb-3">
+                            <tbody>
+                                <tr>
+                                    <td>Execution Mode</td>
+                                    <td class="text-end fw-semibold" t-esc="state.snapshot.mode"/>
+                                </tr>
+                                <tr>
+                                    <td>Native MCP Server</td>
+                                    <td class="text-end">
+                                        <span class="o_polo_code" t-esc="state.snapshot.serum_status.mcp_endpoint"/>
+                                        <span class="o_polo_badge ms-1">
+                                            <t t-esc="state.snapshot.serum_status.mcp_tool_count"/> tools ·
+                                            <t t-if="state.snapshot.serum_status.mcp_enabled">Enabled</t>
+                                            <t t-else="">Disabled</t>
+                                        </span>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td>Published SERUM Policies</td>
+                                    <td class="text-end fw-semibold" t-esc="state.snapshot.serum_status.published_count"/>
+                                </tr>
+                                <tr>
+                                    <td>Multi-Agent Crews / Runs</td>
+                                    <td class="text-end">
+                                        <t t-esc="state.snapshot.serum_status.crews_count"/> /
+                                        <t t-esc="state.snapshot.serum_status.crew_runs_count"/>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td>EU AI Act Invocations</td>
+                                    <td class="text-end" t-esc="state.snapshot.serum_status.ai_invocations_count"/>
+                                </tr>
+                                <tr>
+                                    <td>Hindsight Remote Memory</td>
+                                    <td class="text-end" t-esc="state.snapshot.integrations.hindsight_configured ? 'Configured' : 'Offline Standalone (Odoo)'"/>
+                                </tr>
+                                <tr>
+                                    <td>Rust polo-engine</td>
+                                    <td class="text-end" t-esc="state.snapshot.integrations.rust_engine_configured ? 'Configured' : 'Pure-Python Built-In'"/>
+                                </tr>
+                                <tr>
+                                    <td>Python polo-ai</td>
+                                    <td class="text-end" t-esc="state.snapshot.integrations.python_ai_configured ? 'Configured' : 'Standalone Mode'"/>
+                                </tr>
+                            </tbody>
+                        </table>
+
+                        <div class="o_polo_launcher_bar">
+                            <button type="button" class="btn btn-sm btn-outline-primary" t-on-click="() => this.openModel('polo.serum.config.version', 'SERUM Policy Versions')">
+                                SERUM Policies
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.crew', 'Multi-Agent Crews')">
+                                Crews
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.ai.invocation', 'EU AI Act Invocations')">
+                                AI Invocations
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" t-on-click="() => this.openModel('polo.audit.log', 'Immutable Audit Log')">
+                                Audit Log (<t t-esc="state.snapshot.kpis.audit_events"/>)
+                            </button>
+                            <button type="button" class="btn btn-sm btn-primary" t-on-click="openSettings">
+                                Configure Acceleration &amp; Secrets
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <!-- TAB 7: All 66 Polo Features (F01-F66 Searchable Directory)  -->
+                <!-- ═══════════════════════════════════════════════════════════ -->
+                <div t-if="state.activeTab === 'features'">
+                    <div class="o_polo_card mb-4">
+                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                            <div>
+                                <h3 class="h5 mb-1">All 66 Polo 360° Capabilities (F01–F66 · 11 Domains)</h3>
+                                <div class="text-muted small">
+                                    Showing <strong t-esc="filteredFeatureCount"/> / 66 native Odoo 18 features. Click any feature card to open its live Odoo view.
+                                </div>
+                            </div>
+                            <div class="d-flex align-items-center gap-2">
+                                <input
+                                    type="search"
+                                    class="form-control form-control-sm o_polo_search_input"
+                                    placeholder="Search F01–F66, GAM, KAM, RFP, E-Sign, GDPR..."
+                                    t-model="state.featureQuery"/>
+                                <button type="button" class="btn btn-sm btn-outline-primary" t-on-click="openSettings">
+                                    Plug-and-Play Settings
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <t t-if="filteredFeatureDirectory.length">
+                        <div
+                            t-foreach="filteredFeatureDirectory"
+                            t-as="dom"
+                            t-key="dom.key"
+                            class="o_polo_card mb-4">
+                            <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                                <div>
+                                    <h4 class="h6 fw-bold mb-0" t-esc="dom.title"/>
+                                    <div class="text-muted small" t-esc="dom.description"/>
+                                </div>
+                                <div class="d-flex gap-2 align-items-center">
+                                    <span class="o_polo_badge" t-esc="dom.feature_range"/>
+                                    <span class="o_polo_code" t-esc="dom.addon"/>
+                                </div>
+                            </div>
+                            <div class="o_polo_feature_grid mt-3">
+                                <button
+                                    type="button"
+                                    t-foreach="dom.features"
+                                    t-as="feat"
+                                    t-key="feat.code"
+                                    class="o_polo_feature_card text-start"
+                                    t-on-click="() => this.openModel(feat.res_model, feat.code + ' · ' + feat.name, feat.domain)">
+                                    <div class="d-flex justify-content-between align-items-center mb-1">
+                                        <span class="o_polo_badge" t-esc="feat.code"/>
+                                        <span class="o_polo_code small" t-esc="feat.res_model"/>
+                                    </div>
+                                    <div class="fw-semibold mb-1" t-esc="feat.name"/>
+                                    <div class="text-muted small" t-esc="feat.description"/>
+                                </button>
+                            </div>
+                        </div>
+                    </t>
+                    <div t-else="" class="o_polo_card text-muted text-center py-4">
+                        No Polo features matched "<t t-esc="state.featureQuery"/>". Clear the search filter to browse all 66 features.
+                    </div>
+                </div>
+            </t>
+        </div>
+    </t>
+</templates>

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=69.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "polo-ai"
+version = "0.1.0"
+description = "Polo PreSales Python 3.12 AI, OCR, Embeddings, 10-Stage RFP Pipeline & Predictive ML Service"
+requires-python = ">=3.12"
+license = { text = "LGPL-3.0-or-later" }
+dependencies = [
+    "fastapi>=0.115.0,<0.116.0",
+    "uvicorn[standard]>=0.32.0,<1.0.0",
+    "httpx>=0.27.0,<0.29.0",
+    "pydantic>=2.9.0,<3.0.0",
+    "numpy>=2.0.0,<3.0.0",
+    "scikit-learn>=1.5.0,<2.0.0",
+    "pypdf>=5.0.0,<6.0.0",
+    "python-multipart>=0.0.12,<1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0,<9.0.0",
+    "pytest-asyncio>=0.24.0,<1.0.0",
+    "respx>=0.21.1,<1.0.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-ra"

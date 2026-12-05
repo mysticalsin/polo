@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="action_report_polo_signature_request" model="ir.actions.report">
+        <field name="name">E-Sign Envelope PDF</field>
+        <field name="model">polo.signature.request</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">polo_esign.report_signature_request_document</field>
+        <field name="report_file">polo_esign.report_signature_request_document</field>
+        <field name="binding_model_id" ref="model_polo_signature_request"/>
+        <field name="binding_type">report</field>
+    </record>
+
+    <record id="action_report_polo_document_template" model="ir.actions.report">
+        <field name="name">Document Template Preview PDF</field>
+        <field name="model">polo.document.template</field>
+        <field name="report_type">qweb-pdf</field>
+        <field name="report_name">polo_esign.report_document_template_preview</field>
+        <field name="report_file">polo_esign.report_document_template_preview</field>
+        <field name="binding_model_id" ref="model_polo_document_template"/>
+        <field name="binding_type">report</field>
+    </record>
+
+    <template id="report_signature_request_document">
+        <t t-call="web.html_container">
+            <t t-foreach="docs" t-as="doc">
+                <t t-call="web.external_layout">
+                    <div class="page">
+                        <h2>
+                            <span t-field="doc.name"/>
+                        </h2>
+                        <div class="row mb-3">
+                            <div class="col-6">
+                                <strong>Account:</strong>
+                                <span t-field="doc.partner_id.name"/>
+                            </div>
+                            <div class="col-6">
+                                <strong>Status:</strong>
+                                <span t-field="doc.status"/>
+                            </div>
+                        </div>
+                        <hr/>
+                        <div class="polo-esign-body my-4">
+                            <t t-if="doc.rendered_body_html">
+                                <div t-field="doc.rendered_body_html"/>
+                            </t>
+                            <t t-elif="doc.template_id">
+                                <div t-field="doc.template_id.body_html"/>
+                            </t>
+                        </div>
+                        <hr/>
+                        <h4>Signers</h4>
+                        <table class="table table-sm o_main_table">
+                            <thead>
+                                <tr>
+                                    <th>Order</th>
+                                    <th>Name</th>
+                                    <th>Email</th>
+                                    <th>Status</th>
+                                    <th>Signed At</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr t-foreach="doc.signer_ids.sorted('sign_order')" t-as="signer">
+                                    <td><span t-field="signer.sign_order"/></td>
+                                    <td><span t-field="signer.name"/></td>
+                                    <td><span t-field="signer.email"/></td>
+                                    <td><span t-field="signer.status"/></td>
+                                    <td><span t-field="signer.signed_at"/></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <h4 class="mt-4">Signature Audit Certificate</h4>
+                        <table class="table table-sm o_main_table">
+                            <thead>
+                                <tr>
+                                    <th>Timestamp (UTC)</th>
+                                    <th>Event</th>
+                                    <th>Signer</th>
+                                    <th>IP Address</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr t-foreach="doc.event_ids" t-as="evt">
+                                    <td><span t-field="evt.occurred_at"/></td>
+                                    <td><span t-field="evt.event_type"/></td>
+                                    <td><span t-field="evt.signer_email"/></td>
+                                    <td><span t-field="evt.ip_address"/></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </t>
+            </t>
+        </t>
+    </template>
+
+    <template id="report_document_template_preview">
+        <t t-call="web.html_container">
+            <t t-foreach="docs" t-as="tpl">
+                <t t-call="web.external_layout">
+                    <div class="page">
+                        <h2>
+                            <span t-field="tpl.name"/>
+                        </h2>
+                        <p class="text-muted">
+                            Category: <span t-field="tpl.category"/>
+                            <t t-if="tpl.active_version_id">
+                                | Published Version: v<span t-field="tpl.active_version_id.version_number"/>
+                            </t>
+                        </p>
+                        <hr/>
+                        <div class="polo-template-body my-4">
+                            <div t-field="tpl.body_html"/>
+                        </div>
+                    </div>
+                </t>
+            </t>
+        </t>
+    </template>
+</odoo>

@@ -1,0 +1,39 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_polo_bid_workspace_viewer,polo.bid.workspace viewer,model_polo_bid_workspace,polo_core.group_polo_viewer,1,0,0,0
+access_polo_bid_workspace_bid_mgr,polo.bid.workspace bid manager,model_polo_bid_workspace,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_bid_document_viewer,polo.bid.document viewer,model_polo_bid_document,polo_core.group_polo_viewer,1,0,0,0
+access_polo_bid_document_bid_mgr,polo.bid.document bid manager,model_polo_bid_document,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_document_version_viewer,polo.document.version viewer,model_polo_document_version,polo_core.group_polo_viewer,1,0,0,0
+access_polo_document_version_bid_mgr,polo.document.version bid manager,model_polo_document_version,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_source_chunk_viewer,polo.source.chunk viewer,model_polo_source_chunk,polo_core.group_polo_viewer,1,0,0,0
+access_polo_source_chunk_bid_mgr,polo.source.chunk bid manager,model_polo_source_chunk,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_document_extraction_viewer,polo.document.extraction viewer,model_polo_document_extraction,polo_core.group_polo_viewer,1,0,0,0
+access_polo_document_extraction_bid_mgr,polo.document.extraction bid manager,model_polo_document_extraction,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_rfp_orchestration_viewer,polo.rfp.orchestration viewer,model_polo_rfp_orchestration,polo_core.group_polo_viewer,1,0,0,0
+access_polo_rfp_orchestration_bid_mgr,polo.rfp.orchestration bid manager,model_polo_rfp_orchestration,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_rfp_crew_layout_viewer,polo.rfp.crew.layout viewer,model_polo_rfp_crew_layout,polo_core.group_polo_viewer,1,0,0,0
+access_polo_rfp_crew_layout_bid_mgr,polo.rfp.crew.layout bid manager,model_polo_rfp_crew_layout,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_rfp_requirement_viewer,polo.rfp.requirement viewer,model_polo_rfp_requirement,polo_core.group_polo_viewer,1,0,0,0
+access_polo_rfp_requirement_bid_mgr,polo.rfp.requirement bid manager,model_polo_rfp_requirement,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_compliance_row_viewer,polo.compliance.row viewer,model_polo_compliance_row,polo_core.group_polo_viewer,1,0,0,0
+access_polo_compliance_row_bid_mgr,polo.compliance.row bid manager,model_polo_compliance_row,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_review_issue_viewer,polo.review.issue viewer,model_polo_review_issue,polo_core.group_polo_viewer,1,0,0,0
+access_polo_review_issue_bid_mgr,polo.review.issue bid manager,model_polo_review_issue,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_bid_fact_viewer,polo.bid.fact viewer,model_polo_bid_fact,polo_core.group_polo_viewer,1,0,0,0
+access_polo_bid_fact_bid_mgr,polo.bid.fact bid manager,model_polo_bid_fact,polo_core.group_polo_bid_manager,1,1,1,0
+access_polo_bid_fact_citation_viewer,polo.bid.fact.citation viewer,model_polo_bid_fact_citation,polo_core.group_polo_viewer,1,0,0,0
+access_polo_bid_fact_citation_bid_mgr,polo.bid.fact.citation bid manager,model_polo_bid_fact_citation,polo_core.group_polo_bid_manager,1,0,1,0
+access_polo_bid_fact_decision_viewer,polo.bid.fact.decision viewer,model_polo_bid_fact_decision,polo_core.group_polo_viewer,1,0,0,0
+access_polo_bid_fact_decision_bid_mgr,polo.bid.fact.decision bid manager,model_polo_bid_fact_decision,polo_core.group_polo_bid_manager,1,0,1,0
+access_polo_approval_gate_viewer,polo.approval.gate viewer,model_polo_approval_gate,polo_core.group_polo_viewer,1,0,0,0
+access_polo_approval_gate_bid_mgr,polo.approval.gate bid manager,model_polo_approval_gate,polo_core.group_polo_bid_manager,1,1,1,0
+access_polo_proposal_viewer,polo.proposal viewer,model_polo_proposal,polo_core.group_polo_viewer,1,0,0,0
+access_polo_proposal_bid_mgr,polo.proposal bid manager,model_polo_proposal,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_proposal_section_viewer,polo.proposal.section viewer,model_polo_proposal_section,polo_core.group_polo_viewer,1,0,0,0
+access_polo_proposal_section_bid_mgr,polo.proposal.section bid manager,model_polo_proposal_section,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_submission_package_viewer,polo.submission.package viewer,model_polo_submission_package,polo_core.group_polo_viewer,1,0,0,0
+access_polo_submission_package_bid_mgr,polo.submission.package bid manager,model_polo_submission_package,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_reference_viewer,polo.reference viewer,model_polo_reference,polo_core.group_polo_viewer,1,0,0,0
+access_polo_reference_bid_mgr,polo.reference bid manager,model_polo_reference,polo_core.group_polo_bid_manager,1,1,1,1
+access_polo_req_ref_match_viewer,polo.requirement.reference.match viewer,model_polo_requirement_reference_match,polo_core.group_polo_viewer,1,0,0,0
+access_polo_req_ref_match_bid_mgr,polo.requirement.reference.match bid manager,model_polo_requirement_reference_match,polo_core.group_polo_bid_manager,1,1,1,1

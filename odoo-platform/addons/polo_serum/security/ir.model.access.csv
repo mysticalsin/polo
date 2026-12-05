@@ -1,0 +1,26 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_polo_serum_config_version_viewer,polo.serum.config.version viewer,model_polo_serum_config_version,polo_core.group_polo_viewer,1,0,0,0
+access_polo_serum_config_version_manager,polo.serum.config.version manager,model_polo_serum_config_version,polo_core.group_polo_manager,1,1,1,0
+access_polo_serum_config_version_admin,polo.serum.config.version admin,model_polo_serum_config_version,polo_core.group_polo_admin,1,1,1,1
+access_polo_serum_connector_test_viewer,polo.serum.connector.test viewer,model_polo_serum_connector_test,polo_core.group_polo_viewer,1,0,0,0
+access_polo_serum_connector_test_manager,polo.serum.connector.test manager,model_polo_serum_connector_test,polo_core.group_polo_manager,1,0,1,0
+access_polo_serum_connector_test_admin,polo.serum.connector.test admin,model_polo_serum_connector_test,polo_core.group_polo_admin,1,1,1,1
+access_polo_ai_invocation_manager,polo.ai.invocation manager,model_polo_ai_invocation,polo_core.group_polo_manager,1,0,1,0
+access_polo_ai_invocation_admin,polo.ai.invocation admin,model_polo_ai_invocation,polo_core.group_polo_admin,1,0,1,0
+access_polo_ai_assistant_session_user,polo.ai.assistant.session user,model_polo_ai_assistant_session,polo_core.group_polo_user,1,1,1,0
+access_polo_ai_assistant_session_admin,polo.ai.assistant.session admin,model_polo_ai_assistant_session,polo_core.group_polo_admin,1,1,1,1
+access_polo_ai_assistant_feedback_viewer,polo.ai.assistant.feedback viewer,model_polo_ai_assistant_feedback,polo_core.group_polo_viewer,1,0,0,0
+access_polo_ai_assistant_feedback_user,polo.ai.assistant.feedback user,model_polo_ai_assistant_feedback,polo_core.group_polo_user,1,1,1,0
+access_polo_ai_assistant_feedback_admin,polo.ai.assistant.feedback admin,model_polo_ai_assistant_feedback,polo_core.group_polo_admin,1,1,1,1
+access_polo_crew_viewer,polo.crew viewer,model_polo_crew,polo_core.group_polo_viewer,1,0,0,0
+access_polo_crew_user,polo.crew user,model_polo_crew,polo_core.group_polo_user,1,1,1,0
+access_polo_crew_admin,polo.crew admin,model_polo_crew,polo_core.group_polo_admin,1,1,1,1
+access_polo_crew_agent_viewer,polo.crew.agent viewer,model_polo_crew_agent,polo_core.group_polo_viewer,1,0,0,0
+access_polo_crew_agent_user,polo.crew.agent user,model_polo_crew_agent,polo_core.group_polo_user,1,1,1,0
+access_polo_crew_agent_admin,polo.crew.agent admin,model_polo_crew_agent,polo_core.group_polo_admin,1,1,1,1
+access_polo_crew_task_viewer,polo.crew.task viewer,model_polo_crew_task,polo_core.group_polo_viewer,1,0,0,0
+access_polo_crew_task_user,polo.crew.task user,model_polo_crew_task,polo_core.group_polo_user,1,1,1,0
+access_polo_crew_task_admin,polo.crew.task admin,model_polo_crew_task,polo_core.group_polo_admin,1,1,1,1
+access_polo_crew_run_viewer,polo.crew.run viewer,model_polo_crew_run,polo_core.group_polo_viewer,1,0,0,0
+access_polo_crew_run_user,polo.crew.run user,model_polo_crew_run,polo_core.group_polo_user,1,1,1,0
+access_polo_crew_run_admin,polo.crew.run admin,model_polo_crew_run,polo_core.group_polo_admin,1,1,1,1

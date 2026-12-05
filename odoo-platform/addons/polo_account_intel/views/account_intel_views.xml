@@ -1,0 +1,622 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Account Enrichment Views -->
+    <record id="view_polo_account_enrichment_list" model="ir.ui.view">
+        <field name="name">polo.account.enrichment.list</field>
+        <field name="model">polo.account.enrichment</field>
+        <field name="arch" type="xml">
+            <list string="Account Enrichments">
+                <field name="partner_id"/>
+                <field name="provider"/>
+                <field name="source_trust" widget="badge" decoration-success="source_trust == 'internal'" decoration-info="source_trust == 'external'"/>
+                <field name="confidence_bps"/>
+                <field name="annual_revenue"/>
+                <field name="fetched_at"/>
+                <field name="expires_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_account_enrichment_form" model="ir.ui.view">
+        <field name="name">polo.account.enrichment.form</field>
+        <field name="model">polo.account.enrichment</field>
+        <field name="arch" type="xml">
+            <form string="Account Enrichment">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="partner_id"/>
+                            <field name="provider"/>
+                            <field name="source_trust"/>
+                            <field name="confidence_bps"/>
+                        </group>
+                        <group>
+                            <field name="annual_revenue_micros"/>
+                            <field name="currency_id"/>
+                            <field name="annual_revenue"/>
+                            <field name="fetched_at"/>
+                            <field name="expires_at"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Payload JSON">
+                            <field name="payload_json"/>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Field Overrides Views -->
+    <record id="view_polo_company_field_override_list" model="ir.ui.view">
+        <field name="name">polo.company.field.override.list</field>
+        <field name="model">polo.company.field.override</field>
+        <field name="arch" type="xml">
+            <list string="Field Overrides">
+                <field name="partner_id"/>
+                <field name="field_name"/>
+                <field name="override_value"/>
+                <field name="overridden_by_id"/>
+                <field name="overridden_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_company_field_override_form" model="ir.ui.view">
+        <field name="name">polo.company.field.override.form</field>
+        <field name="model">polo.company.field.override</field>
+        <field name="arch" type="xml">
+            <form string="Company Field Override">
+                <sheet>
+                    <group>
+                        <field name="partner_id"/>
+                        <field name="field_name"/>
+                        <field name="override_value"/>
+                        <field name="reason"/>
+                        <field name="overridden_by_id"/>
+                        <field name="overridden_at"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Tech Stack Views -->
+    <record id="view_polo_tech_stack_list" model="ir.ui.view">
+        <field name="name">polo.tech.stack.list</field>
+        <field name="model">polo.tech.stack</field>
+        <field name="arch" type="xml">
+            <list string="Technology Stack">
+                <field name="partner_id"/>
+                <field name="technology"/>
+                <field name="category"/>
+                <field name="provider"/>
+                <field name="confidence_bps"/>
+                <field name="is_verified"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_tech_stack_form" model="ir.ui.view">
+        <field name="name">polo.tech.stack.form</field>
+        <field name="model">polo.tech.stack</field>
+        <field name="arch" type="xml">
+            <form string="Technology Stack Item">
+                <header>
+                    <button name="action_verify" type="object" string="Mark Verified" class="btn-primary" invisible="is_verified"/>
+                </header>
+                <sheet>
+                    <group>
+                        <field name="partner_id"/>
+                        <field name="technology"/>
+                        <field name="category"/>
+                        <field name="provider"/>
+                        <field name="confidence_bps"/>
+                        <field name="is_verified"/>
+                        <field name="verified_by_id" readonly="1"/>
+                        <field name="verified_at" readonly="1"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Account Solutions & Products Views -->
+    <record id="view_polo_account_solution_list" model="ir.ui.view">
+        <field name="name">polo.account.solution.list</field>
+        <field name="model">polo.account.solution</field>
+        <field name="arch" type="xml">
+            <list string="Account Solutions">
+                <field name="partner_id"/>
+                <field name="name"/>
+                <field name="category"/>
+                <field name="status"/>
+                <field name="confidence_bps"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_account_solution_form" model="ir.ui.view">
+        <field name="name">polo.account.solution.form</field>
+        <field name="model">polo.account.solution</field>
+        <field name="arch" type="xml">
+            <form string="Account Solution">
+                <sheet>
+                    <group>
+                        <field name="partner_id"/>
+                        <field name="name"/>
+                        <field name="category"/>
+                        <field name="status"/>
+                        <field name="confidence_bps"/>
+                    </group>
+                    <field name="description"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_account_product_list" model="ir.ui.view">
+        <field name="name">polo.account.product.list</field>
+        <field name="model">polo.account.product</field>
+        <field name="arch" type="xml">
+            <list string="Account Products">
+                <field name="partner_id"/>
+                <field name="name"/>
+                <field name="category"/>
+                <field name="price_range"/>
+                <field name="status"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_account_product_form" model="ir.ui.view">
+        <field name="name">polo.account.product.form</field>
+        <field name="model">polo.account.product</field>
+        <field name="arch" type="xml">
+            <form string="Account Product">
+                <sheet>
+                    <group>
+                        <field name="partner_id"/>
+                        <field name="name"/>
+                        <field name="category"/>
+                        <field name="price_range_micros"/>
+                        <field name="currency_id"/>
+                        <field name="price_range"/>
+                        <field name="status"/>
+                    </group>
+                    <field name="description"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Buying Signals Views -->
+    <record id="view_polo_buying_signal_list" model="ir.ui.view">
+        <field name="name">polo.buying.signal.list</field>
+        <field name="model">polo.buying.signal</field>
+        <field name="arch" type="xml">
+            <list string="Buying Signals">
+                <field name="signal_date"/>
+                <field name="partner_id"/>
+                <field name="source" widget="badge"/>
+                <field name="trust_badge" widget="badge"/>
+                <field name="theme"/>
+                <field name="title"/>
+                <field name="lead_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_buying_signal_form" model="ir.ui.view">
+        <field name="name">polo.buying.signal.form</field>
+        <field name="model">polo.buying.signal</field>
+        <field name="arch" type="xml">
+            <form string="Buying Signal">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="partner_id"/>
+                            <field name="lead_id"/>
+                            <field name="source"/>
+                            <field name="trust_badge"/>
+                        </group>
+                        <group>
+                            <field name="theme"/>
+                            <field name="signal_date"/>
+                            <field name="source_url" widget="url"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="title"/>
+                        <field name="summary"/>
+                        <field name="recommended_action"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Contract Agreements Views -->
+    <record id="view_polo_contract_agreement_list" model="ir.ui.view">
+        <field name="name">polo.contract.agreement.list</field>
+        <field name="model">polo.contract.agreement</field>
+        <field name="arch" type="xml">
+            <list string="Contract Agreements">
+                <field name="name"/>
+                <field name="partner_id"/>
+                <field name="contract_type" widget="badge"/>
+                <field name="global_rebate_bps"/>
+                <field name="rate_review_schedule"/>
+                <field name="next_review_date"/>
+                <field name="status" widget="badge" decoration-success="status == 'active'" decoration-warning="status == 'pending'" decoration-danger="status in ('expired', 'terminated')"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_contract_agreement_form" model="ir.ui.view">
+        <field name="name">polo.contract.agreement.form</field>
+        <field name="model">polo.contract.agreement</field>
+        <field name="arch" type="xml">
+            <form string="Contract Agreement">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="name"/>
+                            <field name="partner_id"/>
+                            <field name="contract_type"/>
+                            <field name="status"/>
+                            <field name="attachment_id"/>
+                        </group>
+                        <group>
+                            <field name="global_rebate_bps"/>
+                            <field name="rate_review_schedule"/>
+                            <field name="next_review_date"/>
+                            <field name="effective_date"/>
+                            <field name="expiry_date"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Countries &amp; Rate Card">
+                            <group>
+                                <field name="countries_json"/>
+                                <field name="rate_card_json"/>
+                            </group>
+                        </page>
+                        <page string="Notes">
+                            <field name="notes"/>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Governance Meetings Views -->
+    <record id="view_polo_governance_meeting_list" model="ir.ui.view">
+        <field name="name">polo.governance.meeting.list</field>
+        <field name="model">polo.governance.meeting</field>
+        <field name="arch" type="xml">
+            <list string="Governance Meetings">
+                <field name="held_at"/>
+                <field name="partner_id"/>
+                <field name="title"/>
+                <field name="meeting_type" widget="badge"/>
+                <field name="created_by_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_governance_meeting_form" model="ir.ui.view">
+        <field name="name">polo.governance.meeting.form</field>
+        <field name="model">polo.governance.meeting</field>
+        <field name="arch" type="xml">
+            <form string="Governance Meeting">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="partner_id"/>
+                            <field name="title"/>
+                            <field name="meeting_type"/>
+                        </group>
+                        <group>
+                            <field name="held_at"/>
+                            <field name="created_by_id"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="attendees_json"/>
+                        <field name="summary"/>
+                    </group>
+                    <notebook>
+                        <page string="Action Items">
+                            <field name="action_ids">
+                                <list editable="bottom">
+                                    <field name="description"/>
+                                    <field name="owner_id"/>
+                                    <field name="due_date"/>
+                                    <field name="status"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Cross-Sell Views -->
+    <record id="view_polo_cross_sell_list" model="ir.ui.view">
+        <field name="name">polo.cross.sell.list</field>
+        <field name="model">polo.cross.sell</field>
+        <field name="arch" type="xml">
+            <list string="Cross-Sell Whitespace">
+                <field name="partner_id"/>
+                <field name="offer_name"/>
+                <field name="competency"/>
+                <field name="status" widget="badge"/>
+                <field name="estimated_value"/>
+                <field name="lead_id"/>
+                <field name="assignee_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_cross_sell_form" model="ir.ui.view">
+        <field name="name">polo.cross.sell.form</field>
+        <field name="model">polo.cross.sell</field>
+        <field name="arch" type="xml">
+            <form string="Cross-Sell Opportunity">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="partner_id"/>
+                            <field name="offer_name"/>
+                            <field name="competency"/>
+                            <field name="status"/>
+                        </group>
+                        <group>
+                            <field name="estimated_value_micros"/>
+                            <field name="currency_id"/>
+                            <field name="estimated_value"/>
+                            <field name="lead_id"/>
+                            <field name="assignee_id"/>
+                            <field name="due_date"/>
+                        </group>
+                    </group>
+                    <field name="notes"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Sector Metrics Views -->
+    <record id="view_polo_sector_metric_list" model="ir.ui.view">
+        <field name="name">polo.sector.metric.list</field>
+        <field name="model">polo.sector.metric</field>
+        <field name="arch" type="xml">
+            <list string="Sector Metrics">
+                <field name="sector"/>
+                <field name="partner_id"/>
+                <field name="fte_count"/>
+                <field name="revenue_display"/>
+                <field name="period"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_sector_metric_form" model="ir.ui.view">
+        <field name="name">polo.sector.metric.form</field>
+        <field name="model">polo.sector.metric</field>
+        <field name="arch" type="xml">
+            <form string="Sector Metric">
+                <sheet>
+                    <group>
+                        <field name="sector"/>
+                        <field name="partner_id"/>
+                        <field name="fte_count"/>
+                        <field name="revenue_micros"/>
+                        <field name="currency_id"/>
+                        <field name="revenue_display"/>
+                        <field name="period"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Sales Toolkits Views -->
+    <record id="view_polo_sales_toolkit_list" model="ir.ui.view">
+        <field name="name">polo.sales.toolkit.list</field>
+        <field name="model">polo.sales.toolkit</field>
+        <field name="arch" type="xml">
+            <list string="Sales Toolkits">
+                <field name="title"/>
+                <field name="sector"/>
+                <field name="category"/>
+                <field name="source" widget="badge"/>
+                <field name="external_url" widget="url"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_sales_toolkit_form" model="ir.ui.view">
+        <field name="name">polo.sales.toolkit.form</field>
+        <field name="model">polo.sales.toolkit</field>
+        <field name="arch" type="xml">
+            <form string="Sales Toolkit">
+                <sheet>
+                    <group>
+                        <field name="title"/>
+                        <field name="sector"/>
+                        <field name="category"/>
+                        <field name="source"/>
+                        <field name="external_url" widget="url"/>
+                        <field name="external_id"/>
+                        <field name="added_by_id"/>
+                    </group>
+                    <field name="description"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- AI Insights Views (Human-Gated) -->
+    <record id="view_polo_ai_insight_list" model="ir.ui.view">
+        <field name="name">polo.ai.insight.list</field>
+        <field name="model">polo.ai.insight</field>
+        <field name="arch" type="xml">
+            <list string="AI Insights">
+                <field name="title"/>
+                <field name="partner_id"/>
+                <field name="lead_id"/>
+                <field name="source"/>
+                <field name="kind"/>
+                <field name="confidence_bps"/>
+                <field name="status" widget="badge" decoration-warning="status == 'pending'" decoration-success="status == 'active'" decoration-danger="status == 'rejected'"/>
+                <field name="reviewed_by_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_ai_insight_form" model="ir.ui.view">
+        <field name="name">polo.ai.insight.form</field>
+        <field name="model">polo.ai.insight</field>
+        <field name="arch" type="xml">
+            <form string="AI Insight">
+                <header>
+                    <button name="action_accept" type="object" string="Accept Insight" class="btn-primary" invisible="status != 'pending'"/>
+                    <button name="action_reject" type="object" string="Reject Insight" class="btn-secondary" invisible="status != 'pending'"/>
+                    <field name="status" widget="statusbar" statusbar_visible="pending,active,rejected"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="title"/>
+                            <field name="partner_id"/>
+                            <field name="lead_id"/>
+                            <field name="source"/>
+                            <field name="kind"/>
+                        </group>
+                        <group>
+                            <field name="confidence_bps"/>
+                            <field name="reviewed_by_id" readonly="1"/>
+                            <field name="reviewed_at" readonly="1"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="body"/>
+                        <field name="review_note"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Extend res.partner form with Account 360 Intelligence tab -->
+    <record id="view_partner_form_polo_account_intel" model="ir.ui.view">
+        <field name="name">res.partner.form.polo.account.intel</field>
+        <field name="model">res.partner</field>
+        <field name="inherit_id" ref="base.view_partner_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//notebook" position="inside">
+                <page string="Account 360° Intel" invisible="not is_company">
+                    <group>
+                        <field name="polo_signal_count" readonly="1"/>
+                        <field name="polo_contract_count" readonly="1"/>
+                        <field name="polo_pending_insight_count" readonly="1"/>
+                    </group>
+                    <separator string="Human Field Overrides"/>
+                    <field name="polo_override_ids">
+                        <list editable="bottom">
+                            <field name="field_name"/>
+                            <field name="override_value"/>
+                            <field name="reason"/>
+                            <field name="overridden_by_id" readonly="1"/>
+                        </list>
+                    </field>
+                    <separator string="Buying Signals"/>
+                    <field name="polo_buying_signal_ids">
+                        <list>
+                            <field name="signal_date"/>
+                            <field name="source"/>
+                            <field name="title"/>
+                            <field name="trust_badge"/>
+                        </list>
+                    </field>
+                    <separator string="Contract Agreements"/>
+                    <field name="polo_contract_ids">
+                        <list>
+                            <field name="name"/>
+                            <field name="contract_type"/>
+                            <field name="next_review_date"/>
+                            <field name="status"/>
+                        </list>
+                    </field>
+                </page>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Actions -->
+    <record id="action_polo_account_enrichment" model="ir.actions.act_window">
+        <field name="name">Account Enrichments</field>
+        <field name="res_model">polo.account.enrichment</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_company_field_override" model="ir.actions.act_window">
+        <field name="name">Field Overrides</field>
+        <field name="res_model">polo.company.field.override</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_tech_stack" model="ir.actions.act_window">
+        <field name="name">Technology Stack</field>
+        <field name="res_model">polo.tech.stack</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_account_solution" model="ir.actions.act_window">
+        <field name="name">Account Solutions</field>
+        <field name="res_model">polo.account.solution</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_account_product" model="ir.actions.act_window">
+        <field name="name">Account Products</field>
+        <field name="res_model">polo.account.product</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_buying_signal" model="ir.actions.act_window">
+        <field name="name">Buying Signals</field>
+        <field name="res_model">polo.buying.signal</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_contract_agreement" model="ir.actions.act_window">
+        <field name="name">Contract Agreements</field>
+        <field name="res_model">polo.contract.agreement</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_governance_meeting" model="ir.actions.act_window">
+        <field name="name">Governance Meetings</field>
+        <field name="res_model">polo.governance.meeting</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_cross_sell" model="ir.actions.act_window">
+        <field name="name">Cross-Sell Whitespace</field>
+        <field name="res_model">polo.cross.sell</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_sector_metric" model="ir.actions.act_window">
+        <field name="name">Sector Metrics</field>
+        <field name="res_model">polo.sector.metric</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_sales_toolkit" model="ir.actions.act_window">
+        <field name="name">Sales Toolkits</field>
+        <field name="res_model">polo.sales.toolkit</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_ai_insight" model="ir.actions.act_window">
+        <field name="name">AI Insights Queue</field>
+        <field name="res_model">polo.ai.insight</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

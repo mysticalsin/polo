@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <menuitem id="menu_polo_serum_root"
+              name="SERUM AI Governance"
+              parent="polo_core.menu_polo_root"
+              sequence="50"
+              groups="polo_core.group_polo_viewer"/>
+
+    <menuitem id="menu_polo_serum_policies"
+              name="Policy Versions"
+              parent="menu_polo_serum_root"
+              action="action_polo_serum_config_version"
+              sequence="10"/>
+
+    <menuitem id="menu_polo_serum_connector_tests"
+              name="Connector Tests"
+              parent="menu_polo_serum_root"
+              action="action_polo_serum_connector_test"
+              sequence="20"/>
+
+    <menuitem id="menu_polo_ai_invocations"
+              name="AI Invocations (EU AI Act)"
+              parent="menu_polo_serum_root"
+              action="action_polo_ai_invocation"
+              sequence="30"
+              groups="polo_core.group_polo_manager"/>
+
+    <menuitem id="menu_polo_ai_assistant_sessions"
+              name="AI Assistant Sessions"
+              parent="menu_polo_serum_root"
+              action="action_polo_ai_assistant_session"
+              sequence="40"/>
+
+    <menuitem id="menu_polo_crews"
+              name="Multi-Agent Crews"
+              parent="menu_polo_serum_root"
+              action="action_polo_crew"
+              sequence="50"/>
+
+    <menuitem id="menu_polo_crew_agents"
+              name="Crew Agents"
+              parent="menu_polo_serum_root"
+              action="action_polo_crew_agent"
+              sequence="60"/>
+
+    <menuitem id="menu_polo_crew_runs"
+              name="Crew Runs"
+              parent="menu_polo_serum_root"
+              action="action_polo_crew_run"
+              sequence="70"/>
+</odoo>

@@ -1,0 +1,276 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="0">
+        <!-- Locked Shared Contract: Module Category & 8 Canonical Security Groups (incl. GAM) -->
+        <record id="module_category_polo" model="ir.module.category">
+            <field name="name">Polo 360° (PreSales · GAM · KAM)</field>
+            <field name="description">Polo 360° PreSales, Global Account Management (GAM), Key Account Management (KAM), Bid Piloting, RFP Automation, Customer Success &amp; Governance Roles</field>
+            <field name="sequence">25</field>
+        </record>
+
+        <record id="group_polo_viewer" model="res.groups">
+            <field name="name">Polo Viewer (Read-Only)</field>
+            <field name="category_id" ref="polo_core.module_category_polo"/>
+            <field name="comment">Read-only access to non-audit Polo 360° records.</field>
+        </record>
+
+        <record id="group_polo_user" model="res.groups">
+            <field name="name">Polo User</field>
+            <field name="category_id" ref="polo_core.module_category_polo"/>
+            <field name="implied_ids" eval="[(4, ref('polo_core.group_polo_viewer'))]"/>
+            <field name="comment">Standard Polo 360° contributor access.</field>
+        </record>
+
+        <record id="group_polo_kam" model="res.groups">
+            <field name="name">Polo Key Account Manager (KAM)</field>
+            <field name="category_id" ref="polo_core.module_category_polo"/>
+            <field name="implied_ids" eval="[(4, ref('polo_core.group_polo_user'))]"/>
+            <field name="comment">Manages KAM accounts, consultants, session draft approvals, initiatives, and ABC handoffs.</field>
+        </record>
+
+        <record id="group_polo_gam" model="res.groups">
+            <field name="name">Polo Global Account Manager (GAM)</field>
+            <field name="category_id" ref="polo_core.module_category_polo"/>
+            <field name="implied_ids" eval="[(4, ref('polo_core.group_polo_kam'))]"/>
+            <field name="comment">Global Account Management across multi-country hierarchies, global contracts/rebates, cross-sell whitespace, QBR governance, and KAM oversight.</field>
+        </record>
+
+        <record id="group_polo_bid_manager" model="res.groups">
+            <field name="name">Polo Bid Manager</field>
+            <field name="category_id" ref="polo_core.module_category_polo"/>
+            <field name="implied_ids" eval="[(4, ref('polo_core.group_polo_user'))]"/>
+            <field name="comment">Manages Bid/No-Bid scoring, RFP workspaces, BidFact decisions, proposals, and approval gates.</field>
+        </record>
+
+        <record id="group_polo_cs" model="res.groups">
+            <field name="name">Polo Customer Success</field>
+            <field name="category_id" ref="polo_core.module_category_polo"/>
+            <field name="implied_ids" eval="[(4, ref('polo_core.group_polo_user'))]"/>
+            <field name="comment">Manages post-sale Customer Success subscriptions, health, NPS, renewals, and Service Desk cases.</field>
+        </record>
+
+        <record id="group_polo_manager" model="res.groups">
+            <field name="name">Polo Manager</field>
+            <field name="category_id" ref="polo_core.module_category_polo"/>
+            <field name="implied_ids" eval="[
+                (4, ref('polo_core.group_polo_gam')),
+                (4, ref('polo_core.group_polo_kam')),
+                (4, ref('polo_core.group_polo_bid_manager')),
+                (4, ref('polo_core.group_polo_cs')),
+            ]"/>
+            <field name="comment">Commercial &amp; Pre-Sales Manager with approval authority across GAM, KAM, Bid, RFP, and CS.</field>
+        </record>
+
+        <record id="group_polo_admin" model="res.groups">
+            <field name="name">Polo Administrator</field>
+            <field name="category_id" ref="polo_core.module_category_polo"/>
+            <field name="implied_ids" eval="[
+                (4, ref('polo_core.group_polo_manager')),
+                (4, ref('base.group_system')),
+            ]"/>
+            <field name="users" eval="[(4, ref('base.user_root')), (4, ref('base.user_admin'))]"/>
+            <field name="comment">Full tenant administrator for API key minting, RBAC, GDPR Art. 17/20, and SERUM governance.</field>
+        </record>
+    </data>
+
+    <!-- Multi-Company Record Rules (ir.rule) for every company-scoped polo_core model -->
+    <data noupdate="1">
+        <record id="rule_polo_access_group_company" model="ir.rule">
+            <field name="name">Polo Access Group: multi-company</field>
+            <field name="model_id" ref="model_polo_access_group"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_rbac_role_company" model="ir.rule">
+            <field name="name">Polo RBAC Role: multi-company or global</field>
+            <field name="model_id" ref="model_polo_rbac_role"/>
+            <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_audit_log_company" model="ir.rule">
+            <field name="name">Polo Audit Log: multi-company</field>
+            <field name="model_id" ref="model_polo_audit_log"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_api_key_company" model="ir.rule">
+            <field name="name">Polo API Key: multi-company</field>
+            <field name="model_id" ref="model_polo_api_key"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_custom_field_company" model="ir.rule">
+            <field name="name">Polo Custom Field: multi-company</field>
+            <field name="model_id" ref="model_polo_custom_field"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_custom_field_value_company" model="ir.rule">
+            <field name="name">Polo Custom Field Value: multi-company</field>
+            <field name="model_id" ref="model_polo_custom_field_value"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_custom_object_company" model="ir.rule">
+            <field name="name">Polo Custom Object: multi-company</field>
+            <field name="model_id" ref="model_polo_custom_object"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_custom_object_record_company" model="ir.rule">
+            <field name="name">Polo Custom Object Record: multi-company</field>
+            <field name="model_id" ref="model_polo_custom_object_record"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_custom_object_relation_company" model="ir.rule">
+            <field name="name">Polo Custom Object Relation: multi-company</field>
+            <field name="model_id" ref="model_polo_custom_object_relation"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_saved_view_company" model="ir.rule">
+            <field name="name">Polo Saved View: multi-company and visibility</field>
+            <field name="model_id" ref="model_polo_saved_view"/>
+            <field name="domain_force">[('company_id', 'in', company_ids), '|', ('is_shared', '=', True), ('user_id', '=', user.id)]</field>
+        </record>
+
+        <record id="rule_polo_territory_company" model="ir.rule">
+            <field name="name">Polo Territory: multi-company</field>
+            <field name="model_id" ref="model_polo_territory"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_lead_routing_company" model="ir.rule">
+            <field name="name">Polo Lead Routing: multi-company</field>
+            <field name="model_id" ref="model_polo_lead_routing"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_onboarding_company" model="ir.rule">
+            <field name="name">Polo Onboarding: multi-company</field>
+            <field name="model_id" ref="model_polo_onboarding"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_org_settings_company" model="ir.rule">
+            <field name="name">Polo Org Settings: multi-company</field>
+            <field name="model_id" ref="model_polo_org_settings"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_dashboard_widget_company" model="ir.rule">
+            <field name="name">Polo Dashboard Widget: multi-company</field>
+            <field name="model_id" ref="model_polo_dashboard_widget"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_analytics_report_company" model="ir.rule">
+            <field name="name">Polo Analytics Report: multi-company</field>
+            <field name="model_id" ref="model_polo_analytics_report"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_analytics_report_run_company" model="ir.rule">
+            <field name="name">Polo Analytics Report Run: multi-company</field>
+            <field name="model_id" ref="model_polo_analytics_report_run"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_analytics_dashboard_company" model="ir.rule">
+            <field name="name">Polo Analytics Dashboard: multi-company and visibility</field>
+            <field name="model_id" ref="model_polo_analytics_dashboard"/>
+            <field name="domain_force">[('company_id', 'in', company_ids), '|', ('is_shared', '=', True), ('owner_id', '=', user.id)]</field>
+        </record>
+
+        <record id="rule_polo_analytics_dashboard_widget_company" model="ir.rule">
+            <field name="name">Polo Analytics Dashboard Widget: multi-company</field>
+            <field name="model_id" ref="model_polo_analytics_dashboard_widget"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_migration_job_company" model="ir.rule">
+            <field name="name">Polo Migration Job: multi-company</field>
+            <field name="model_id" ref="model_polo_migration_job"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_migration_mapping_company" model="ir.rule">
+            <field name="name">Polo Migration Mapping: multi-company</field>
+            <field name="model_id" ref="model_polo_migration_mapping"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_gdpr_export_company" model="ir.rule">
+            <field name="name">Polo GDPR Export: multi-company</field>
+            <field name="model_id" ref="model_polo_gdpr_export"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_gdpr_erasure_log_company" model="ir.rule">
+            <field name="name">Polo GDPR Erasure Log: multi-company</field>
+            <field name="model_id" ref="model_polo_gdpr_erasure_log"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_plugin_company" model="ir.rule">
+            <field name="name">Polo Plugin: multi-company</field>
+            <field name="model_id" ref="model_polo_plugin"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_notification_company" model="ir.rule">
+            <field name="name">Polo Notification: multi-company and recipient</field>
+            <field name="model_id" ref="model_polo_notification"/>
+            <field name="domain_force">[('company_id', 'in', company_ids), ('user_id', '=', user.id)]</field>
+        </record>
+
+        <record id="rule_polo_notification_pref_company" model="ir.rule">
+            <field name="name">Polo Notification Pref: multi-company</field>
+            <field name="model_id" ref="model_polo_notification_pref"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_comment_company" model="ir.rule">
+            <field name="name">Polo Comment: multi-company</field>
+            <field name="model_id" ref="model_polo_comment"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_mention_company" model="ir.rule">
+            <field name="name">Polo Mention: multi-company</field>
+            <field name="model_id" ref="model_polo_mention"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_provider_health_company" model="ir.rule">
+            <field name="name">Polo Provider Health: multi-company</field>
+            <field name="model_id" ref="model_polo_provider_health"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_queue_health_company" model="ir.rule">
+            <field name="name">Polo Queue Health: multi-company</field>
+            <field name="model_id" ref="model_polo_queue_health"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_release_score_company" model="ir.rule">
+            <field name="name">Polo Release Score: multi-company</field>
+            <field name="model_id" ref="model_polo_release_score"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_tag_company" model="ir.rule">
+            <field name="name">Polo Tag: multi-company</field>
+            <field name="model_id" ref="model_polo_tag"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_entity_tag_company" model="ir.rule">
+            <field name="name">Polo Entity Tag: multi-company</field>
+            <field name="model_id" ref="model_polo_entity_tag"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+    </data>
+</odoo>

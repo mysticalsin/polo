@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" dir="ltr" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#006b4f" />
+    <meta
+      name="description"
+      content="Polo PreSales Cockpit — Intelligent Bid Piloting, RFP Automation, Account 360° & SERUM AI Governance on Odoo 18 Community"
+    />
+    <title>Polo PreSales — Cockpit</title>
+    <!-- Persist theme & RTL locale strictly before first paint (zero FOUC) -->
+    <script>
+      (function () {
+        try {
+          var savedTheme = localStorage.getItem('polo-theme');
+          var theme =
+            savedTheme === 'dark' || savedTheme === 'light'
+              ? savedTheme
+              : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
+          document.documentElement.setAttribute('data-theme', theme);
+          var savedLocale = localStorage.getItem('polo-locale') || 'en';
+          var allowed = ['en', 'fr', 'es', 'de', 'pt', 'it', 'ar'];
+          var locale = allowed.indexOf(savedLocale) >= 0 ? savedLocale : 'en';
+          document.documentElement.setAttribute('lang', locale);
+          document.documentElement.setAttribute('dir', locale === 'ar' ? 'rtl' : 'ltr');
+        } catch (_e) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

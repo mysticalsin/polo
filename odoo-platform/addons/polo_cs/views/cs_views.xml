@@ -1,0 +1,519 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Subscriptions Views (List, Kanban, Form, Graph, Pivot) -->
+    <record id="view_polo_cs_subscription_list" model="ir.ui.view">
+        <field name="name">polo.cs.subscription.list</field>
+        <field name="model">polo.cs.subscription</field>
+        <field name="arch" type="xml">
+            <list string="Customer Subscriptions">
+                <field name="partner_id"/>
+                <field name="plan_name"/>
+                <field name="arr_amount" sum="Total ARR"/>
+                <field name="seats" sum="Total Seats"/>
+                <field name="start_date"/>
+                <field name="renewal_date"/>
+                <field name="status" widget="badge" decoration-success="status == 'active'" decoration-warning="status in ('trial', 'at_risk')" decoration-danger="status in ('churned', 'cancelled')"/>
+                <field name="owner_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_subscription_kanban" model="ir.ui.view">
+        <field name="name">polo.cs.subscription.kanban</field>
+        <field name="model">polo.cs.subscription</field>
+        <field name="arch" type="xml">
+            <kanban default_group_by="status">
+                <field name="partner_id"/>
+                <field name="plan_name"/>
+                <field name="arr_amount"/>
+                <field name="renewal_date"/>
+                <field name="status"/>
+                <templates>
+                    <t t-name="card">
+                        <field name="partner_id" class="fw-bold fs-5"/>
+                        <field name="plan_name"/>
+                        <div class="d-flex justify-content-between mt-2">
+                            <field name="arr_amount" widget="monetary"/>
+                            <field name="renewal_date"/>
+                        </div>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_subscription_form" model="ir.ui.view">
+        <field name="name">polo.cs.subscription.form</field>
+        <field name="model">polo.cs.subscription</field>
+        <field name="arch" type="xml">
+            <form string="Customer Subscription">
+                <header>
+                    <field name="status" widget="statusbar" statusbar_visible="trial,active,at_risk,churned,cancelled"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="partner_id"/>
+                            <field name="plan_name"/>
+                            <field name="seats"/>
+                            <field name="owner_id"/>
+                            <field name="auto_renew"/>
+                        </group>
+                        <group>
+                            <field name="arr_micros"/>
+                            <field name="currency_id"/>
+                            <field name="arr_amount"/>
+                            <field name="start_date"/>
+                            <field name="renewal_date"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Renewals">
+                            <field name="renewal_ids">
+                                <list>
+                                    <field name="renewal_date"/>
+                                    <field name="days_out_trigger"/>
+                                    <field name="arr_amount"/>
+                                    <field name="status" widget="badge"/>
+                                    <field name="lead_id"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_subscription_graph" model="ir.ui.view">
+        <field name="name">polo.cs.subscription.graph</field>
+        <field name="model">polo.cs.subscription</field>
+        <field name="arch" type="xml">
+            <graph string="ARR by Subscription Status" type="bar">
+                <field name="status"/>
+                <field name="arr_amount" type="measure"/>
+            </graph>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_subscription_pivot" model="ir.ui.view">
+        <field name="name">polo.cs.subscription.pivot</field>
+        <field name="model">polo.cs.subscription</field>
+        <field name="arch" type="xml">
+            <pivot string="Subscription ARR Analysis">
+                <field name="status" type="row"/>
+                <field name="renewal_date" interval="quarter" type="col"/>
+                <field name="arr_amount" type="measure"/>
+                <field name="seats" type="measure"/>
+            </pivot>
+        </field>
+    </record>
+
+    <!-- Health Scores Views (List, Form, Graph, Pivot) -->
+    <record id="view_polo_cs_health_score_list" model="ir.ui.view">
+        <field name="name">polo.cs.health.score.list</field>
+        <field name="model">polo.cs.health.score</field>
+        <field name="arch" type="xml">
+            <list string="Account Health Scores">
+                <field name="computed_at"/>
+                <field name="partner_id"/>
+                <field name="score"/>
+                <field name="band" widget="badge" decoration-success="band == 'healthy'" decoration-info="band == 'neutral'" decoration-warning="band == 'at_risk'" decoration-danger="band == 'critical'"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_health_score_form" model="ir.ui.view">
+        <field name="name">polo.cs.health.score.form</field>
+        <field name="model">polo.cs.health.score</field>
+        <field name="arch" type="xml">
+            <form string="Account Health Score">
+                <sheet>
+                    <group>
+                        <field name="partner_id"/>
+                        <field name="score"/>
+                        <field name="band" readonly="1"/>
+                        <field name="computed_at"/>
+                        <field name="factors_json"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_health_score_graph" model="ir.ui.view">
+        <field name="name">polo.cs.health.score.graph</field>
+        <field name="model">polo.cs.health.score</field>
+        <field name="arch" type="xml">
+            <graph string="Health Score Distribution" type="bar">
+                <field name="band"/>
+                <field name="score" type="measure"/>
+            </graph>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_health_score_pivot" model="ir.ui.view">
+        <field name="name">polo.cs.health.score.pivot</field>
+        <field name="model">polo.cs.health.score</field>
+        <field name="arch" type="xml">
+            <pivot string="Health Score Trends">
+                <field name="partner_id" type="row"/>
+                <field name="band" type="col"/>
+                <field name="score" type="measure"/>
+            </pivot>
+        </field>
+    </record>
+
+    <!-- Churn Signals Views -->
+    <record id="view_polo_cs_churn_signal_list" model="ir.ui.view">
+        <field name="name">polo.cs.churn.signal.list</field>
+        <field name="model">polo.cs.churn.signal</field>
+        <field name="arch" type="xml">
+            <list string="Churn Signals">
+                <field name="detected_at"/>
+                <field name="partner_id"/>
+                <field name="signal_type"/>
+                <field name="severity" widget="badge" decoration-danger="severity in ('high', 'critical')" decoration-warning="severity == 'medium'"/>
+                <field name="resolved"/>
+                <field name="description"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_churn_signal_form" model="ir.ui.view">
+        <field name="name">polo.cs.churn.signal.form</field>
+        <field name="model">polo.cs.churn.signal</field>
+        <field name="arch" type="xml">
+            <form string="Churn Signal">
+                <header>
+                    <button name="action_resolve" type="object" string="Mark Resolved" class="btn-primary" invisible="resolved"/>
+                </header>
+                <sheet>
+                    <group>
+                        <field name="partner_id"/>
+                        <field name="signal_type"/>
+                        <field name="severity"/>
+                        <field name="detected_at"/>
+                        <field name="resolved"/>
+                        <field name="resolved_at" readonly="1"/>
+                    </group>
+                    <field name="description"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- NPS Survey & Response Views -->
+    <record id="view_polo_cs_nps_survey_list" model="ir.ui.view">
+        <field name="name">polo.cs.nps.survey.list</field>
+        <field name="model">polo.cs.nps.survey</field>
+        <field name="arch" type="xml">
+            <list string="NPS Surveys">
+                <field name="sent_at"/>
+                <field name="partner_id"/>
+                <field name="contact_email"/>
+                <field name="status" widget="badge"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_nps_response_list" model="ir.ui.view">
+        <field name="name">polo.cs.nps.response.list</field>
+        <field name="model">polo.cs.nps.response</field>
+        <field name="arch" type="xml">
+            <list string="NPS Responses">
+                <field name="responded_at"/>
+                <field name="partner_id"/>
+                <field name="score"/>
+                <field name="category" widget="badge" decoration-success="category == 'promoter'" decoration-warning="category == 'passive'" decoration-danger="category == 'detractor'"/>
+                <field name="comment"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_nps_response_graph" model="ir.ui.view">
+        <field name="name">polo.cs.nps.response.graph</field>
+        <field name="model">polo.cs.nps.response</field>
+        <field name="arch" type="xml">
+            <graph string="NPS Breakdown" type="pie">
+                <field name="category"/>
+                <field name="score" type="measure"/>
+            </graph>
+        </field>
+    </record>
+
+    <!-- Renewals Views (List, Kanban, Form, Pivot) -->
+    <record id="view_polo_cs_renewal_list" model="ir.ui.view">
+        <field name="name">polo.cs.renewal.list</field>
+        <field name="model">polo.cs.renewal</field>
+        <field name="arch" type="xml">
+            <list string="Renewals">
+                <field name="renewal_date"/>
+                <field name="partner_id"/>
+                <field name="subscription_id"/>
+                <field name="days_out_trigger"/>
+                <field name="arr_amount" sum="Total Renewal ARR"/>
+                <field name="status" widget="badge" decoration-success="status == 'won'" decoration-danger="status in ('at_risk', 'lost')"/>
+                <field name="lead_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_renewal_kanban" model="ir.ui.view">
+        <field name="name">polo.cs.renewal.kanban</field>
+        <field name="model">polo.cs.renewal</field>
+        <field name="arch" type="xml">
+            <kanban default_group_by="status">
+                <field name="partner_id"/>
+                <field name="renewal_date"/>
+                <field name="arr_amount"/>
+                <field name="status"/>
+                <templates>
+                    <t t-name="card">
+                        <field name="partner_id" class="fw-bold"/>
+                        <field name="renewal_date"/>
+                        <field name="arr_amount" widget="monetary"/>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_renewal_form" model="ir.ui.view">
+        <field name="name">polo.cs.renewal.form</field>
+        <field name="model">polo.cs.renewal</field>
+        <field name="arch" type="xml">
+            <form string="Renewal Opportunity">
+                <header>
+                    <field name="status" widget="statusbar" statusbar_visible="upcoming,engaged,at_risk,won,lost"/>
+                </header>
+                <sheet>
+                    <group>
+                        <field name="subscription_id"/>
+                        <field name="partner_id"/>
+                        <field name="lead_id"/>
+                        <field name="renewal_date"/>
+                        <field name="days_out_trigger"/>
+                        <field name="arr_micros"/>
+                        <field name="currency_id"/>
+                        <field name="arr_amount"/>
+                        <field name="owner_id"/>
+                    </group>
+                    <field name="notes"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Expansions Views -->
+    <record id="view_polo_cs_expansion_list" model="ir.ui.view">
+        <field name="name">polo.cs.expansion.list</field>
+        <field name="model">polo.cs.expansion</field>
+        <field name="arch" type="xml">
+            <list string="Expansion Opportunities">
+                <field name="partner_id"/>
+                <field name="signal_type" widget="badge"/>
+                <field name="estimated_arr" sum="Total Expansion ARR"/>
+                <field name="status" widget="badge"/>
+                <field name="lead_id"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_expansion_kanban" model="ir.ui.view">
+        <field name="name">polo.cs.expansion.kanban</field>
+        <field name="model">polo.cs.expansion</field>
+        <field name="arch" type="xml">
+            <kanban default_group_by="status">
+                <field name="partner_id"/>
+                <field name="signal_type"/>
+                <field name="estimated_arr"/>
+                <field name="status"/>
+                <templates>
+                    <t t-name="card">
+                        <field name="partner_id" class="fw-bold"/>
+                        <field name="signal_type"/>
+                        <field name="estimated_arr" widget="monetary"/>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="view_polo_cs_expansion_form" model="ir.ui.view">
+        <field name="name">polo.cs.expansion.form</field>
+        <field name="model">polo.cs.expansion</field>
+        <field name="arch" type="xml">
+            <form string="Expansion Opportunity">
+                <header>
+                    <field name="status" widget="statusbar" statusbar_visible="identified,engaged,proposed,won,lost"/>
+                </header>
+                <sheet>
+                    <group>
+                        <field name="partner_id"/>
+                        <field name="signal_type"/>
+                        <field name="estimated_arr_micros"/>
+                        <field name="currency_id"/>
+                        <field name="estimated_arr"/>
+                        <field name="lead_id"/>
+                    </group>
+                    <field name="notes"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Service Desk Case Views (Kanban, List, Form with Chatter, Graph, Pivot) -->
+    <record id="view_polo_service_case_list" model="ir.ui.view">
+        <field name="name">polo.service.case.list</field>
+        <field name="model">polo.service.case</field>
+        <field name="arch" type="xml">
+            <list string="Service Desk Cases">
+                <field name="case_number"/>
+                <field name="name"/>
+                <field name="partner_id"/>
+                <field name="assignee_id"/>
+                <field name="priority" widget="badge" decoration-danger="priority in ('high', 'critical')" decoration-warning="priority == 'medium'"/>
+                <field name="status" widget="badge" decoration-success="status in ('resolved', 'closed')" decoration-info="status == 'in_progress'"/>
+                <field name="sla_deadline"/>
+                <field name="csat_score"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_service_case_kanban" model="ir.ui.view">
+        <field name="name">polo.service.case.kanban</field>
+        <field name="model">polo.service.case</field>
+        <field name="arch" type="xml">
+            <kanban default_group_by="status">
+                <field name="case_number"/>
+                <field name="name"/>
+                <field name="partner_id"/>
+                <field name="priority"/>
+                <field name="status"/>
+                <field name="sla_deadline"/>
+                <templates>
+                    <t t-name="card">
+                        <div class="d-flex justify-content-between">
+                            <field name="case_number" class="fw-bold text-muted"/>
+                            <field name="priority" widget="badge"/>
+                        </div>
+                        <field name="name" class="fw-bold fs-6 mt-1"/>
+                        <field name="partner_id"/>
+                        <field name="sla_deadline" class="text-muted small mt-1"/>
+                    </t>
+                </templates>
+            </kanban>
+        </field>
+    </record>
+
+    <record id="view_polo_service_case_form" model="ir.ui.view">
+        <field name="name">polo.service.case.form</field>
+        <field name="model">polo.service.case</field>
+        <field name="arch" type="xml">
+            <form string="Service Desk Case">
+                <header>
+                    <button name="action_resolve" type="object" string="Resolve Case" class="btn-primary" invisible="status in ('resolved', 'closed')"/>
+                    <button name="action_close" type="object" string="Close Case" class="btn-secondary" invisible="status == 'closed'"/>
+                    <field name="status" widget="statusbar" statusbar_visible="new,in_progress,waiting,resolved,closed"/>
+                </header>
+                <sheet>
+                    <div class="oe_title">
+                        <h1>
+                            <field name="case_number" readonly="1"/>
+                        </h1>
+                        <h2>
+                            <field name="name" placeholder="Case summary..."/>
+                        </h2>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="partner_id"/>
+                            <field name="lead_id"/>
+                            <field name="assignee_id"/>
+                            <field name="priority"/>
+                        </group>
+                        <group>
+                            <field name="sla_deadline"/>
+                            <field name="is_sla_breached" readonly="1"/>
+                            <field name="csat_score"/>
+                            <field name="resolved_at" readonly="1"/>
+                            <field name="closed_at" readonly="1"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Description">
+                            <field name="description"/>
+                        </page>
+                    </notebook>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_polo_service_case_graph" model="ir.ui.view">
+        <field name="name">polo.service.case.graph</field>
+        <field name="model">polo.service.case</field>
+        <field name="arch" type="xml">
+            <graph string="Service Cases by Status &amp; Priority" type="bar">
+                <field name="status"/>
+                <field name="priority"/>
+            </graph>
+        </field>
+    </record>
+
+    <record id="view_polo_service_case_pivot" model="ir.ui.view">
+        <field name="name">polo.service.case.pivot</field>
+        <field name="model">polo.service.case</field>
+        <field name="arch" type="xml">
+            <pivot string="Service Desk Analytics">
+                <field name="partner_id" type="row"/>
+                <field name="status" type="col"/>
+                <field name="csat_score" type="measure"/>
+            </pivot>
+        </field>
+    </record>
+
+    <!-- Actions -->
+    <record id="action_polo_cs_subscription" model="ir.actions.act_window">
+        <field name="name">Subscriptions &amp; ARR</field>
+        <field name="res_model">polo.cs.subscription</field>
+        <field name="view_mode">kanban,list,form,graph,pivot</field>
+    </record>
+    <record id="action_polo_cs_health_score" model="ir.actions.act_window">
+        <field name="name">Health Scores</field>
+        <field name="res_model">polo.cs.health.score</field>
+        <field name="view_mode">list,form,graph,pivot</field>
+    </record>
+    <record id="action_polo_cs_churn_signal" model="ir.actions.act_window">
+        <field name="name">Churn Signals</field>
+        <field name="res_model">polo.cs.churn.signal</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_cs_nps_survey" model="ir.actions.act_window">
+        <field name="name">NPS Surveys</field>
+        <field name="res_model">polo.cs.nps.survey</field>
+        <field name="view_mode">list,form</field>
+    </record>
+    <record id="action_polo_cs_nps_response" model="ir.actions.act_window">
+        <field name="name">NPS Responses</field>
+        <field name="res_model">polo.cs.nps.response</field>
+        <field name="view_mode">list,graph</field>
+    </record>
+    <record id="action_polo_cs_renewal" model="ir.actions.act_window">
+        <field name="name">Renewals Pipeline</field>
+        <field name="res_model">polo.cs.renewal</field>
+        <field name="view_mode">kanban,list,form</field>
+    </record>
+    <record id="action_polo_cs_expansion" model="ir.actions.act_window">
+        <field name="name">Expansion Signals</field>
+        <field name="res_model">polo.cs.expansion</field>
+        <field name="view_mode">kanban,list,form</field>
+    </record>
+    <record id="action_polo_service_case" model="ir.actions.act_window">
+        <field name="name">Service Desk Cases</field>
+        <field name="res_model">polo.service.case</field>
+        <field name="view_mode">kanban,list,form,graph,pivot</field>
+    </record>
+</odoo>

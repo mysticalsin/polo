@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Give the unified Polo 360° root app menu its crisp native app icon -->
+    <record id="polo_core.menu_polo_root" model="ir.ui.menu">
+        <field name="name">Polo 360°</field>
+        <field name="web_icon">polo_presales,static/description/icon.png</field>
+    </record>
+
+    <!-- Native Odoo 18 OWL 2 Client Action -->
+    <record id="action_polo_presales_cockpit" model="ir.actions.client">
+        <field name="name">Polo 360° · PreSales, GAM &amp; KAM</field>
+        <field name="tag">polo_presales.cockpit</field>
+    </record>
+
+    <!-- Default landing menu item (sequence="1") under polo_core.menu_polo_root -->
+    <menuitem
+        id="menu_polo_presales_cockpit"
+        name="Cockpit"
+        parent="polo_core.menu_polo_root"
+        action="action_polo_presales_cockpit"
+        sequence="1"
+        groups="polo_core.group_polo_viewer"/>
+
+    <!-- Settings shortcut under polo_core.menu_polo_governance_section -->
+    <menuitem
+        id="menu_polo_presales_settings"
+        name="Settings"
+        parent="polo_core.menu_polo_governance_section"
+        action="action_polo_presales_config_settings"
+        sequence="5"
+        groups="polo_core.group_polo_admin"/>
+</odoo>

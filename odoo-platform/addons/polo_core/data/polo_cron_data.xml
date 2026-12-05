@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="cron_sync_exchange_rates" model="ir.cron">
+            <field name="name">Polo Core: Daily Multi-Currency FX Rate Sync</field>
+            <field name="model_id" ref="model_polo_org_settings"/>
+            <field name="state">code</field>
+            <field name="code">model.cron_sync_exchange_rates()</field>
+            <field name="interval_number">1</field>
+            <field name="interval_type">days</field>
+            <field name="active" eval="True"/>
+        </record>
+
+        <record id="cron_run_scheduled_analytics_reports" model="ir.cron">
+            <field name="name">Polo Core: Run Scheduled Analytics Reports</field>
+            <field name="model_id" ref="model_polo_analytics_report"/>
+            <field name="state">code</field>
+            <field name="code">model.cron_run_scheduled_reports()</field>
+            <field name="interval_number">1</field>
+            <field name="interval_type">hours</field>
+            <field name="active" eval="True"/>
+        </record>
+    </data>
+</odoo>

@@ -1,0 +1,30 @@
+# Virtual environments & Python caches
+.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Rust build artifacts
+services/polo-engine/target/
+
+# Go build binaries & coverage
+services/polo-gateway/bin/
+*.out
+
+# Node / Vite frontend dependencies & build outputs
+web/node_modules/
+web/dist/
+
+# Secrets & local runtime state (NEVER commit secrets — AGENTS.md Rule 14)
+deploy/.env
+*.env
+!.env.example
+!deploy/.env.example
+
+# Generated migration & temporary reports
+migration/migration-reports/
+*.dump
+*.log
+
+# Track Node benchmark reference scripts despite root .gitignore *.mjs rule
+!**/*.mjs

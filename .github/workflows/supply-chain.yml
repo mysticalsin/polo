@@ -38,10 +38,10 @@ jobs:
     # Dependabot PRs don't change infra; skip to save minutes.
     if: github.actor != 'dependabot[bot]'
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
       - name: Checkov (Dockerfiles, docker-compose, Azure bicep)
-        uses: bridgecrewio/checkov-action@063da70420ab562cb31f661b374a76b6a42ed6b5 # v12.3108.0
+        uses: bridgecrewio/checkov-action@fbad74212186c2f7e34d7c9ca11520926da12d14 # v12.3150.0
         with:
           directory: .
           framework: dockerfile,docker_compose,bicep
@@ -56,7 +56,7 @@ jobs:
         # Don't let a SARIF-path/format hiccup fail the job — the scan itself is
         # the gate; this step is best-effort reporting.
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@dd903d2e4f5405488e5ef1422510ee31c8b32357 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
         with:
           sarif_file: checkov.sarif
           category: checkov-iac
@@ -67,7 +67,7 @@ jobs:
     timeout-minutes: 10
     if: github.actor != 'dependabot[bot]'
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
       - name: Trivy filesystem scan (vuln + secret + misconfig)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -85,7 +85,7 @@ jobs:
       - name: Upload Trivy SARIF to the Security tab
         if: always()
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@dd903d2e4f5405488e5ef1422510ee31c8b32357 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
         with:
           sarif_file: trivy.sarif
           category: trivy-fs

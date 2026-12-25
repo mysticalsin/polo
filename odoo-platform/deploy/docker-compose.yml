@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       POSTGRES_DB: ${POSTGRES_DB:-polo_odoo}
     ports:
-      - "${POSTGRES_PORT:-15432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-15432}:5432"
     volumes:
       - polo_pg_data:/var/lib/postgresql/data
       - ./init-db.sql:/docker-entrypoint-initdb.d/01-init-db.sql:ro
@@ -32,16 +32,17 @@ services:
       - --maxmemory-policy
       - noeviction
     ports:
-      - "${REDIS_PORT:-16379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-16379}:6379"
     volumes:
       - polo_redis_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 10
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
     networks:
       - polo_net
 
@@ -56,17 +57,31 @@ services:
       PORT: "5432"
       USER: ${POSTGRES_USER:-odoo}
       PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POLO_ENV: ${POLO_ENV:-development}
+      POLO_DEPLOYMENT_MODE: ${POLO_DEPLOYMENT_MODE:-saas_pooled}
+      POLO_RLS_ENABLED: ${POLO_RLS_ENABLED:-false}
+      POLO_REQUIRE_DUAL_CONTROL: ${POLO_REQUIRE_DUAL_CONTROL:-false}
+      POLO_ENGINE_URL: http://polo-engine:8090
       DOCUSIGN_AUTH_HOST: ${DOCUSIGN_AUTH_HOST:-}
+      PII_ENCRYPTION_MASTER_KEY: ${PII_ENCRYPTION_MASTER_KEY:-}
       NPS_TOKEN_SECRET: ${NPS_TOKEN_SECRET:?NPS_TOKEN_SECRET must be set in .env}
       POLO_S2S_SECRET: ${POLO_S2S_SECRET:?POLO_S2S_SECRET must be set in .env}
+      VAULT_ADDR: ${VAULT_ADDR:-}
+      VAULT_TOKEN: ${VAULT_TOKEN:-}
+      VAULT_NAMESPACE: ${VAULT_NAMESPACE:-}
+      POLO_KMS_ALLOWED_HOSTS: ${POLO_KMS_ALLOWED_HOSTS:-}
+      POLO_SIEM_ALLOWED_HOSTS: ${POLO_SIEM_ALLOWED_HOSTS:-}
+      POLO_HSM_PROXY_URL: ${POLO_HSM_PROXY_URL:-}
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_KMS_ENDPOINT_URL: ${AWS_KMS_ENDPOINT_URL:-}
     ports:
-      - "${ODOO_PORT:-18069}:8069"
+      - "127.0.0.1:${ODOO_PORT:-18069}:8069"
     volumes:
       - ../addons:/mnt/extra-addons:ro
       - ./odoo.conf:/etc/odoo/odoo.conf:ro
       - polo_odoo_filestore:/var/lib/odoo
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8069/web/health || exit 1"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8069/web/health', timeout=4)"]
       interval: 15s
       timeout: 5s
       retries: 12
@@ -86,6 +101,7 @@ services:
     environment:
       POLO_ENGINE_PORT: "8090"
       POLO_ENV: ${POLO_ENV:-development}
+      POLO_DEPLOYMENT_MODE: ${POLO_DEPLOYMENT_MODE:-saas_pooled}
       DATABASE_URL: postgres://${POSTGRES_USER:-odoo}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-polo_odoo}?sslmode=disable
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379/0
       APP_SECRET: ${APP_SECRET:?APP_SECRET must be set in .env}
@@ -96,7 +112,7 @@ services:
     ports:
       - "127.0.0.1:${POLO_ENGINE_PORT:-18090}:8090"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8090/livez >/dev/null 2>&1 || curl -fsS http://127.0.0.1:8090/livez >/dev/null"]
+      test: ["CMD", "/usr/local/bin/polo-engine", "--healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -115,8 +131,10 @@ services:
       polo-engine:
         condition: service_healthy
     environment:
-      POLO_AI_PORT: "8000"
+      POLO_AI_PORT: "4003"
       POLO_ENV: ${POLO_ENV:-development}
+      POLO_DEPLOYMENT_MODE: ${POLO_DEPLOYMENT_MODE:-saas_pooled}
+      POLO_ALLOW_NON_EU_LLM: ${POLO_ALLOW_NON_EU_LLM:-false}
       DATABASE_URL: postgres://${POSTGRES_USER:-odoo}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-polo_odoo}
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379/1
       ODOO_URL: http://odoo:8069
@@ -130,9 +148,9 @@ services:
       HINDSIGHT_API_URL: ${HINDSIGHT_API_URL:-}
       HINDSIGHT_API_KEY: ${HINDSIGHT_API_KEY:-}
     ports:
-      - "127.0.0.1:${POLO_AI_PORT:-18000}:8000"
+      - "127.0.0.1:${POLO_AI_PORT:-18000}:4003"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/livez >/dev/null"]
+      test: ["CMD", "/opt/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4003/livez', timeout=3)"]
       interval: 15s
       timeout: 5s
       retries: 10
@@ -190,13 +208,21 @@ services:
       API_LISTEN_ADDR: ":4000"
       MCP_LISTEN_ADDR: ":4001"
       POLO_ENV: ${POLO_ENV:-development}
+      POLO_DEPLOYMENT_MODE: ${POLO_DEPLOYMENT_MODE:-saas_pooled}
+      POLO_RLS_ENABLED: ${POLO_RLS_ENABLED:-false}
+      POLO_REQUIRE_DUAL_CONTROL: ${POLO_REQUIRE_DUAL_CONTROL:-false}
+      POLO_TRUST_PROXY_HEADERS: ${POLO_TRUST_PROXY_HEADERS:-true}
+      POLO_TRUSTED_PROXY_CIDRS: ${POLO_TRUSTED_PROXY_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8}
+      POLO_ENRICHMENT_WORKER_ENABLED: ${POLO_ENRICHMENT_WORKER_ENABLED:-true}
+      POLO_ENRICHMENT_POLL_INTERVAL_SEC: ${POLO_ENRICHMENT_POLL_INTERVAL_SEC:-15}
       DATABASE_URL: postgres://${POSTGRES_USER:-odoo}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-polo_odoo}?sslmode=disable
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}@redis:6379/0
       ODOO_URL: http://odoo:8069
       ODOO_DB: ${POSTGRES_DB:-polo_odoo}
       ODOO_LOGIN: ${ODOO_LOGIN:-admin}
+      ODOO_API_KEY: ${ODOO_API_KEY:-}
       POLO_ENGINE_URL: http://polo-engine:8090
-      POLO_AI_URL: http://polo-ai:8000
+      POLO_AI_URL: http://polo-ai:4003
       APP_SECRET: ${APP_SECRET:?APP_SECRET must be set in .env}
       NPS_TOKEN_SECRET: ${NPS_TOKEN_SECRET:?NPS_TOKEN_SECRET must be set in .env}
       EMAIL_TRACKING_SECRET: ${EMAIL_TRACKING_SECRET:-}
@@ -204,12 +230,15 @@ services:
       METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
       DOCUSIGN_AUTH_HOST: ${DOCUSIGN_AUTH_HOST:-}
       CLERK_JWKS_URL: ${CLERK_JWKS_URL:-}
+      ENTRA_JWKS_URL: ${ENTRA_JWKS_URL:-}
+      ENTRA_ISSUER: ${ENTRA_ISSUER:-}
+      ENTRA_AUDIENCE: ${ENTRA_AUDIENCE:-}
       SSO_ALLOWED_EMAIL_DOMAINS: ${SSO_ALLOWED_EMAIL_DOMAINS:-}
     ports:
-      - "${POLO_GATEWAY_API_PORT:-14000}:4000"
-      - "${POLO_GATEWAY_MCP_PORT:-14001}:4001"
+      - "127.0.0.1:${POLO_GATEWAY_API_PORT:-14000}:4000"
+      - "127.0.0.1:${POLO_GATEWAY_MCP_PORT:-14001}:4001"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/livez >/dev/null 2>&1 || curl -fsS http://127.0.0.1:4000/livez >/dev/null"]
+      test: ["CMD", "/usr/local/bin/polo-gateway", "--healthcheck"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -230,7 +259,7 @@ services:
       - polo_net
 
   web:
-    image: nginxinc/nginx-unprivileged:alpine
+    image: nginxinc/nginx-unprivileged:1.27-alpine
     restart: unless-stopped
     depends_on:
       web-spa:
@@ -240,7 +269,7 @@ services:
       odoo:
         condition: service_healthy
     ports:
-      - "${WEB_PORT:-18080}:8080"
+      - "127.0.0.1:${WEB_PORT:-18080}:8080"
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
     healthcheck:

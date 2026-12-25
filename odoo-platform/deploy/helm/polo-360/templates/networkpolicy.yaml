@@ -73,7 +73,12 @@ spec:
             cidr: {{ . | quote }}
     {{- end }}
     {{- else }}
-    # SaaS mode: permit HTTPS 443 to public cloud APIs while blocking cloud IMDS (169.254.169.254/32)
+    # SaaS mode: permit private VPC CIDRs (managed PG16/Redis/Vault/SIEM) + HTTPS 443 excluding IMDS
+    {{- range .Values.networkPolicy.allowedEgressCidrs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . | quote }}
+    {{- end }}
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -84,4 +89,30 @@ spec:
         - protocol: TCP
           port: 443
     {{- end }}
+---
+# 4. Allow Ingress Controller namespace traffic strictly to edge-facing web, gateway, and odoo pods
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-allow-ingress-controller
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - web
+          - gateway
+          - odoo
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.ingress.controllerNamespace | quote }}
 {{- end }}

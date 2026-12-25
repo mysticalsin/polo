@@ -304,6 +304,10 @@ fi
 # Best-effort pgvector extension pre-creation when available on the PostgreSQL server
 run_psql_cmd "$TARGET_DB" "DO \$\$ BEGIN IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN CREATE EXTENSION IF NOT EXISTS vector; END IF; END \$\$;" >/dev/null
 
+# Ensure least-privilege runtime role exists BEFORE pg_restore executes CREATE POLICY ... TO polo_app_user
+# (essential for true bare-metal DR restores onto a brand-new PostgreSQL 16 server).
+run_psql_cmd "$TARGET_DB" "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'polo_app_user') THEN CREATE ROLE polo_app_user LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; END IF; END \$\$;" >/dev/null
+
 # ==============================================================================
 # STEP 3: RESTORE LOGICAL ARCHIVE (+ OPTIONAL FILESTORE)
 # ==============================================================================

@@ -35,12 +35,39 @@ spec:
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           env:
+            - name: POLO_ENV
+              value: "production"
+            - name: HOST
+              value: {{ default (printf "%s-pgbouncer-tx" $fullName) .Values.database.host | quote }}
+            - name: PORT
+              value: {{ (ternary .Values.pgbouncer.txPool.port .Values.database.port (empty .Values.database.host)) | quote }}
+            - name: USER
+              value: {{ .Values.database.appUser | quote }}
+            - name: PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: POLO_APP_DB_PASSWORD
             - name: POLO_DEPLOYMENT_MODE
               value: {{ .Values.global.deploymentMode | quote }}
             - name: POLO_RLS_ENABLED
               value: {{ .Values.global.rlsEnabled | quote }}
             - name: POLO_REQUIRE_DUAL_CONTROL
               value: {{ .Values.global.requireDualControl | quote }}
+            - name: POLO_ENGINE_URL
+              value: {{ printf "http://%s-engine:%v" $fullName .Values.engine.port | quote }}
+            - name: POLO_HSM_PROXY_URL
+              value: {{ printf "http://%s-engine:%v" $fullName .Values.engine.port | quote }}
+            - name: POLO_AIRGAP_ALLOWED_CIDRS
+              value: {{ .Values.global.airgapAllowedCidrs | quote }}
+            - name: POLO_AIRGAP_ALLOWED_HOSTS
+              value: {{ .Values.ai.airgapAllowedHosts | quote }}
+            - name: VAULT_ADDR
+              value: {{ .Values.kms.vaultAddr | quote }}
+            - name: POLO_KMS_ALLOWED_HOSTS
+              value: {{ .Values.kms.allowedHosts | quote }}
+            - name: POLO_SIEM_ALLOWED_HOSTS
+              value: {{ .Values.siem.allowedHosts | quote }}
             - name: POLO_S2S_SECRET
               valueFrom:
                 secretKeyRef:
@@ -113,14 +140,36 @@ spec:
           env:
             - name: POLO_ENV
               value: "production"
+            - name: API_PORT
+              value: {{ .Values.gateway.apiPort | quote }}
+            - name: MCP_PORT
+              value: {{ .Values.gateway.mcpPort | quote }}
             - name: POLO_DEPLOYMENT_MODE
               value: {{ .Values.global.deploymentMode | quote }}
             - name: POLO_RLS_ENABLED
               value: {{ .Values.global.rlsEnabled | quote }}
+            - name: POLO_REQUIRE_DUAL_CONTROL
+              value: {{ .Values.global.requireDualControl | quote }}
             - name: POLO_ALLOW_NON_EU_LLM
               value: {{ .Values.global.allowNonEuLlm | quote }}
+            - name: POLO_AIRGAP_ALLOWED_CIDRS
+              value: {{ .Values.global.airgapAllowedCidrs | quote }}
+            - name: POLO_AIRGAP_ALLOWED_HOSTS
+              value: {{ .Values.ai.airgapAllowedHosts | quote }}
+            - name: POLO_TRUST_PROXY_HEADERS
+              value: {{ .Values.gateway.trustProxyHeaders | quote }}
+            - name: POLO_TRUSTED_PROXY_CIDRS
+              value: {{ .Values.gateway.trustedProxyCidrs | quote }}
+            - name: POLO_ENRICHMENT_WORKER_ENABLED
+              value: {{ .Values.gateway.enrichmentWorkerEnabled | quote }}
+            - name: POLO_ENRICHMENT_POLL_INTERVAL_SEC
+              value: {{ .Values.gateway.enrichmentPollIntervalSec | quote }}
             - name: ODOO_URL
               value: {{ printf "http://%s-odoo:%v" $fullName .Values.odoo.port | quote }}
+            - name: ODOO_DB
+              value: {{ .Values.database.name | quote }}
+            - name: ODOO_LOGIN
+              value: {{ .Values.gateway.odooLogin | quote }}
             - name: POLO_ENGINE_URL
               value: {{ printf "http://%s-engine:%v" $fullName .Values.engine.port | quote }}
             - name: POLO_AI_URL
@@ -155,6 +204,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.global.existingSecret }}
                   key: APP_SECRET
+            - name: METRICS_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: METRICS_BEARER_TOKEN
+                  optional: true
           readinessProbe:
             httpGet:
               path: /readyz
@@ -210,6 +265,8 @@ spec:
           env:
             - name: POLO_ENV
               value: "production"
+            - name: POLO_ENGINE_PORT
+              value: {{ .Values.engine.port | quote }}
             - name: POLO_DEPLOYMENT_MODE
               value: {{ .Values.global.deploymentMode | quote }}
             - name: PII_ENCRYPTION_MASTER_KEY
@@ -222,6 +279,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.global.existingSecret }}
                   key: POLO_S2S_SECRET
+            - name: METRICS_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: METRICS_BEARER_TOKEN
+                  optional: true
           readinessProbe:
             httpGet:
               path: /healthz
@@ -270,14 +333,26 @@ spec:
           env:
             - name: POLO_ENV
               value: "production"
+            - name: POLO_AI_PORT
+              value: {{ .Values.ai.port | quote }}
             - name: POLO_DEPLOYMENT_MODE
               value: {{ .Values.global.deploymentMode | quote }}
             - name: POLO_AIRGAP_ALLOWED_HOSTS
               value: {{ .Values.ai.airgapAllowedHosts | quote }}
             - name: POLO_ALLOW_NON_EU_LLM
               value: {{ .Values.global.allowNonEuLlm | quote }}
+            - name: POLO_ENGINE_URL
+              value: {{ printf "http://%s-engine:%v" $fullName .Values.engine.port | quote }}
+            - name: ODOO_URL
+              value: {{ printf "http://%s-odoo:%v" $fullName .Values.odoo.port | quote }}
             - name: OLLAMA_BASE_URL
               value: {{ .Values.ai.ollamaBaseUrl | quote }}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: REDIS_URL
+                  optional: true
             - name: POLO_S2S_SECRET
               valueFrom:
                 secretKeyRef:

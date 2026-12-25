@@ -260,9 +260,20 @@ services:
       POLO_DEPLOYMENT_MODE: onprem_airgapped
       POLO_RLS_ENABLED: "true"
       POLO_REQUIRE_DUAL_CONTROL: "true"
+      POLO_AIRGAP_ALLOWED_CIDRS: ${POLO_AIRGAP_ALLOWED_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      POLO_AIRGAP_ALLOWED_HOSTS: ${POLO_AIRGAP_ALLOWED_HOSTS:-ollama,vllm,hindsight,odoo,polo-engine,polo-ai,polo-gateway}
       PII_ENCRYPTION_MASTER_KEY: ${PII_ENCRYPTION_MASTER_KEY:-}
       POLO_S2S_SECRET: ${POLO_S2S_SECRET:-}
       POLO_ENGINE_URL: http://polo-engine:8090
+      VAULT_ADDR: ${VAULT_ADDR:-}
+      VAULT_TOKEN: ${VAULT_TOKEN:-}
+      VAULT_NAMESPACE: ${VAULT_NAMESPACE:-}
+      POLO_KMS_ALLOWED_HOSTS: ${POLO_KMS_ALLOWED_HOSTS:-}
+      POLO_SIEM_ALLOWED_HOSTS: ${POLO_SIEM_ALLOWED_HOSTS:-}
+      POLO_HSM_PROXY_URL: ${POLO_HSM_PROXY_URL:-http://polo-engine:8090}
+      AWS_REGION: ${AWS_REGION:-}
+      AWS_KMS_ENDPOINT_URL: ${AWS_KMS_ENDPOINT_URL:-}
+      AZURE_KV_ACCESS_TOKEN: ${AZURE_KV_ACCESS_TOKEN:-}
     volumes:
       - odoo_onprem_filestore:/var/lib/odoo
     depends_on:
@@ -307,6 +318,7 @@ services:
       - /tmp:mode=1777
     environment:
       POLO_ENV: production
+      POLO_AI_PORT: "4003"
       POLO_DEPLOYMENT_MODE: onprem_airgapped
       POLO_AIRGAP_ALLOWED_HOSTS: ${POLO_AIRGAP_ALLOWED_HOSTS:-ollama,vllm,hindsight,odoo,polo-engine,polo-ai,polo-gateway,127.0.0.1,localhost}
       POLO_ALLOW_NON_EU_LLM: "false"
@@ -337,6 +349,11 @@ services:
       POLO_ENV: production
       POLO_DEPLOYMENT_MODE: onprem_airgapped
       POLO_RLS_ENABLED: "true"
+      POLO_REQUIRE_DUAL_CONTROL: "true"
+      POLO_TRUST_PROXY_HEADERS: ${POLO_TRUST_PROXY_HEADERS:-true}
+      POLO_TRUSTED_PROXY_CIDRS: ${POLO_TRUSTED_PROXY_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8}
+      POLO_ENRICHMENT_WORKER_ENABLED: ${POLO_ENRICHMENT_WORKER_ENABLED:-true}
+      POLO_ENRICHMENT_POLL_INTERVAL_SEC: ${POLO_ENRICHMENT_POLL_INTERVAL_SEC:-15}
       POLO_AIRGAP_ALLOWED_CIDRS: ${POLO_AIRGAP_ALLOWED_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       POLO_AIRGAP_ALLOWED_HOSTS: ${POLO_AIRGAP_ALLOWED_HOSTS:-ollama,vllm,hindsight,odoo,polo-engine,polo-ai,polo-gateway}
       POLO_ALLOW_NON_EU_LLM: "false"
@@ -355,6 +372,11 @@ services:
       EMAIL_TRACKING_SECRET: ${EMAIL_TRACKING_SECRET:-}
       POLO_S2S_SECRET: ${POLO_S2S_SECRET:-}
       METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
+      ENTRA_JWKS_URL: ${ENTRA_JWKS_URL:-}
+      ENTRA_ISSUER: ${ENTRA_ISSUER:-}
+      ENTRA_AUDIENCE: ${ENTRA_AUDIENCE:-}
+      CLERK_JWKS_URL: ${CLERK_JWKS_URL:-}
+      SSO_ALLOWED_EMAIL_DOMAINS: ${SSO_ALLOWED_EMAIL_DOMAINS:-}
     depends_on:
       odoo:
         condition: service_healthy
@@ -394,6 +416,11 @@ services:
       - "127.0.0.1:${WEB_PORT:-18080}:8080"
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     depends_on:
       - polo-gateway
       - odoo

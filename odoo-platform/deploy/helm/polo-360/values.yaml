@@ -9,6 +9,31 @@ global:
   imagePullSecrets: []
   # Reference an existing K8s Secret created by ExternalSecrets / Vault / SealedSecrets
   existingSecret: "polo-360-secrets"
+  airgapAllowedCidrs: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+
+database:
+  host: ""
+  port: 5432
+  name: "polo_odoo"
+  appUser: "polo_app_user"
+
+kms:
+  vaultAddr: ""
+  allowedHosts: ""
+
+siem:
+  allowedHosts: ""
+
+ingress:
+  enabled: false
+  className: "nginx"
+  controllerNamespace: "ingress-nginx"
+  host: "polo.bank.internal"
+  tlsSecretName: "polo-360-tls"
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "55m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "1800"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "1800"
 
 # Strict Kubernetes Pod Security Standard (`restricted`) enforced on every workload
 podSecurityContext:
@@ -78,6 +103,11 @@ gateway:
   image: polo-gateway:latest
   apiPort: 4000
   mcpPort: 4001
+  odooLogin: "admin"
+  trustProxyHeaders: true
+  trustedProxyCidrs: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8"
+  enrichmentWorkerEnabled: true
+  enrichmentPollIntervalSec: 15
   resources:
     requests:
       cpu: 250m

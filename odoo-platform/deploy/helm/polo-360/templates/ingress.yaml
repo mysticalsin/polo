@@ -1,0 +1,119 @@
+{{- if .Values.ingress.enabled }}
+{{- $fullName := include "polo-360.fullname" . -}}
+{{- $labels := include "polo-360.labels" . -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullName }}-ingress
+  labels:
+    {{- $labels | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- end }}
+  {{- if .Values.ingress.tlsSecretName }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.host | quote }}
+      secretName: {{ .Values.ingress.tlsSecretName | quote }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-gateway
+                port:
+                  name: mcp
+          - path: /.well-known/mcp
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $fullName }}-gateway
+                port:
+                  name: mcp
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-gateway
+                port:
+                  name: api
+          - path: /scim
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-gateway
+                port:
+                  name: api
+          - path: /webhooks
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-gateway
+                port:
+                  name: api
+          - path: /ws
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-gateway
+                port:
+                  name: api
+          - path: /sign
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-gateway
+                port:
+                  name: api
+          - path: /book
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-gateway
+                port:
+                  name: api
+          - path: /websocket
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-odoo
+                port:
+                  name: gevent
+          - path: /longpolling
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-odoo
+                port:
+                  name: gevent
+          - path: /odoo
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-odoo
+                port:
+                  name: http
+          - path: /web
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-odoo
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullName }}-web
+                port:
+                  name: http
+{{- end }}

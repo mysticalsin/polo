@@ -71,7 +71,7 @@ class CrmLeadRfpExt(models.Model):
 
     workspace_ids = fields.One2many('polo.bid.workspace', 'lead_id', string='RFP Workspaces')
     workspace_count = fields.Integer(
-        string='RFP Workspaces',
+        string='RFP Workspace Count',
         compute='_compute_workspace_count',
     )
 

@@ -1,0 +1,9 @@
+# Ignore local Rust build artifacts and non-runtime files to cut Docker context from ~1.3 GB -> <500 KB
+target/
+.git/
+.gitignore
+*.log
+*.profraw
+benches/
+tests/
+README.md

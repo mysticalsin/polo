@@ -5,6 +5,16 @@
 @variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 @custom-variant pointer-coarse (@media (pointer: coarse));
 
+/* Explicit foreground brand token guarantee in index.css */
+:root,
+[data-theme='light'] {
+  --brand-fg: #006b4f;
+}
+
+[data-theme='dark'] {
+  --brand-fg: #3fbe93;
+}
+
 @layer base {
   html,
   body {
@@ -19,6 +29,17 @@
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    caret-color: var(--brand-fg);
+  }
+
+  ::selection {
+    background-color: var(--brand-primary-tint);
+    color: var(--fg-primary);
+  }
+
+  a,
+  button {
+    text-underline-offset: 3px;
   }
 
   #root {
@@ -44,14 +65,36 @@
     }
   }
 
-  /* Respect prefers-reduced-motion globally */
+  /* Subtle palette scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+
+  /* Nuanced prefers-reduced-motion: eliminate movement & pulse while retaining gentle color/opacity cues */
   @media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
+    .polo-drawer-panel,
+    .polo-popover,
+    .polo-toast,
+    .polo-progress-fill,
+    .polo-btn-primary,
+    .polo-btn-secondary,
+    .polo-pressable {
+      animation: none !important;
+      transition: opacity 150ms ease, background-color 150ms ease, border-color 150ms ease !important;
+    }
+
+    .polo-btn-primary:active:not(:disabled),
+    .polo-btn-secondary:active:not(:disabled),
+    .polo-pressable:active:not(:disabled) {
+      transform: none !important;
+    }
+
+    .animate-pulse {
+      animation: none !important;
+    }
+
+    html {
       scroll-behavior: auto !important;
     }
   }
@@ -65,21 +108,28 @@
   box-shadow: var(--shadow-xs);
 }
 
+/* Concentric inner surface inside .polo-card (12px outer -> 8px inner) */
+.polo-subpanel {
+  background-color: var(--surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-inner);
+}
+
 .polo-btn-primary {
   background-color: var(--brand-primary);
   color: var(--fg-on-brand);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   font-weight: 500;
-  transition: background-color 120ms ease, transform 80ms ease;
-}
-
-.polo-btn-primary:hover:not(:disabled) {
-  background-color: var(--brand-primary-hover);
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--ease-out),
+    transform 140ms var(--ease-out);
 }
 
 .polo-btn-primary:active:not(:disabled) {
   background-color: var(--brand-primary-press);
+  transform: scale(0.97);
 }
 
 .polo-btn-primary:disabled {
@@ -93,12 +143,15 @@
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
   font-weight: 500;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--ease-out),
+    border-color 150ms var(--ease-out),
+    transform 140ms var(--ease-out);
 }
 
-.polo-btn-secondary:hover:not(:disabled) {
-  background-color: var(--surface-hover);
-  border-color: var(--border-strong);
+.polo-btn-secondary:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .polo-btn-secondary:disabled {
@@ -106,11 +159,44 @@
   cursor: not-allowed;
 }
 
+.polo-pressable {
+  transition:
+    background-color 150ms var(--ease-out),
+    border-color 150ms var(--ease-out),
+    color 150ms var(--ease-out),
+    transform 140ms var(--ease-out);
+}
+
+.polo-pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Touch-safe hover interactions */
+@media (hover: hover) and (pointer: fine) {
+  .polo-btn-primary:hover:not(:disabled) {
+    background-color: var(--brand-primary-hover);
+  }
+
+  .polo-btn-secondary:hover:not(:disabled) {
+    background-color: var(--surface-hover);
+    border-color: var(--border-strong);
+  }
+
+  .polo-row-interactive:hover {
+    background-color: var(--surface-hover) !important;
+  }
+
+  .polo-nav-link:hover {
+    background-color: var(--sidebar-hover);
+  }
+}
+
 .polo-input {
   background-color: var(--surface-input);
   color: var(--fg-primary);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
+  transition: border-color 150ms var(--ease-out);
 }
 
 .polo-input::placeholder {
@@ -124,9 +210,83 @@
 }
 
 .polo-brand-text {
-  color: var(--brand-primary);
+  color: var(--brand-fg);
 }
 
-[data-theme='dark'] .polo-brand-text {
-  color: var(--brand-deep);
+/* GPU-composited horizontal progress & stage fill (zero layout thrash) */
+.polo-progress-fill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  transition: transform 220ms var(--ease-out);
+}
+
+[dir='rtl'] .polo-progress-fill {
+  transform-origin: right center;
+}
+
+/* Origin-aware popover transition (scales from trigger, never scale(0)) */
+.polo-popover {
+  transform-origin: top right;
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    transform 150ms var(--ease-out),
+    opacity 150ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.polo-popover-start {
+  transform-origin: top left;
+}
+
+[dir='rtl'] .polo-popover {
+  transform-origin: top left;
+}
+
+[dir='rtl'] .polo-popover-start {
+  transform-origin: top right;
+}
+
+/* Slide-over drawer physics (250ms var(--ease-drawer) enter, 200ms exit) */
+.polo-drawer-backdrop {
+  transition: opacity 200ms var(--ease-out);
+}
+
+.polo-drawer-panel {
+  transform: translateX(0);
+  transition: transform 250ms var(--ease-drawer);
+}
+
+.polo-drawer-panel[data-state='closed'] {
+  transform: translateX(100%);
+  transition: transform 200ms var(--ease-out);
+}
+
+[dir='rtl'] .polo-drawer-panel[data-state='closed'] {
+  transform: translateX(-100%);
+}
+
+/* Interruptible Toast entry */
+.polo-toast {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    transform 240ms var(--ease-out),
+    opacity 200ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+/* Dedicated serif preview surface for e-signature ceremony */
+.polo-signature-script {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-style: italic;
 }

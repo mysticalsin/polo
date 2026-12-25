@@ -42,6 +42,7 @@ zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
+proptest = "1"
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]

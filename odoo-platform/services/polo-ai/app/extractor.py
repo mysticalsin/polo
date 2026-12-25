@@ -21,7 +21,13 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
 from app.config import Settings, get_settings
-from app.security import assert_document_ai_safe, is_document_ai_safe, post_polo_engine_json
+from app.security import (
+    assert_document_ai_safe,
+    assert_provider_allowed_for_tier,
+    is_document_ai_safe,
+    is_document_external_ai_safe,
+    post_polo_engine_json,
+)
 
 MIN_TEXT_CHARS_BEFORE_OCR = 50
 DEFAULT_MAX_CHARS = 1800
@@ -359,9 +365,15 @@ async def extract_document(
     """Extract text & page ranges with Tier-D NDA gate, max file size cap, and timeout enforcement."""
     cfg = settings or get_settings()
 
-    # Fail-closed Tier-D guard whenever external AI/OmniParse OCR is requested.
+    # Fail-closed Tier-D, Tier-C ('strict'), and air-gap guard whenever external AI/OmniParse OCR is requested.
     if allow_external_ocr:
-        assert_document_ai_safe(nda_tier, context="document_external_ocr", document_id=filename)
+        assert_provider_allowed_for_tier(
+            "omniparse",
+            nda_tier,
+            target_url=cfg.omniparse_base_url or None,
+            settings=cfg,
+            context="document_external_ocr",
+        )
 
     if raw_bytes is None:
         if content_base64 is not None:
@@ -392,8 +404,8 @@ async def extract_document(
             )
             total_text_len = sum(p.char_count for p in pages)
             if total_text_len < MIN_TEXT_CHARS_BEFORE_OCR:
-                # Try external OmniParse ONLY if allowed AND document is NDA AI-safe.
-                if allow_external_ocr and is_document_ai_safe(nda_tier) and cfg.omniparse_base_url:
+                # Try external OmniParse ONLY if allowed AND document permits external AI.
+                if allow_external_ocr and is_document_external_ai_safe(nda_tier) and cfg.omniparse_base_url:
                     omni = await _run_omniparse_ocr(raw_bytes, filename, cfg, http_client=http_client)
                     if omni is not None:
                         pages, ocr_engine = omni

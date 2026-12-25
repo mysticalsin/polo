@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 import uuid
-from collections import defaultdict
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -15,21 +15,42 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
 from app.security import (
+    AirgapEgressViolationError,
+    DailyCostCapExceededError,
+    NdaTier,
     NdaTierDViolationError,
+    ProviderTrustClass,
+    TierCSovereigntyError,
     assert_document_ai_safe,
     assert_documents_ai_safe,
+    assert_provider_allowed_for_tier,
     build_safe_prompt,
     scan_and_redact_pii,
     scan_pii_local,
+    strictest_nda_tier,
 )
 
-ProviderName = Literal["claude", "openai", "kimi", "nvidia_nim", "gemma", "dust", "mock"]
+ProviderName = Literal[
+    "claude",
+    "openai",
+    "kimi",
+    "nvidia_nim",
+    "gemma",
+    "ollama",
+    "vllm",
+    "local",
+    "dust",
+    "mock",
+]
 SUPPORTED_PROVIDERS: tuple[str, ...] = (
     "claude",
     "openai",
     "kimi",
     "nvidia_nim",
     "gemma",
+    "ollama",
+    "vllm",
+    "local",
     "dust",
     "mock",
 )
@@ -40,6 +61,9 @@ DEFAULT_MODELS: dict[str, str] = {
     "kimi": "moonshot-v1-32k",
     "nvidia_nim": "meta/llama-3.3-70b-instruct",
     "gemma": "gemma3:12b",
+    "ollama": "gemma3:12b",
+    "vllm": "meta/llama-3.3-70b-instruct",
+    "local": "gemma3:12b",
     "dust": "polo-bid-assistant",
     "mock": "polo-deterministic-mock-v1",
 }
@@ -51,6 +75,9 @@ PROVIDER_PRICING_MICROS_PER_1K: dict[str, tuple[int, int]] = {
     "kimi": (1_200, 3_600),
     "nvidia_nim": (400, 1_200),
     "gemma": (0, 0),  # Local Ollama
+    "ollama": (0, 0),  # Local Ollama
+    "vllm": (0, 0),  # Local vLLM
+    "local": (0, 0),  # Local on-prem LLM
     "dust": (2_000, 6_000),
     "mock": (100, 200),
 }
@@ -260,8 +287,9 @@ def build_provider_request(
             model=resolved_model,
         )
 
-    if provider == "gemma":
-        base = (creds.base_url or cfg.ollama_base_url).rstrip("/")
+    if provider in ("gemma", "ollama", "local"):
+        default_base = cfg.local_llm_base_url if provider == "local" else cfg.ollama_base_url
+        base = (creds.base_url or default_base).rstrip("/")
         use_openai_compat = (
             creds.gemma_openai_compat
             if creds.gemma_openai_compat is not None
@@ -272,7 +300,7 @@ def build_provider_request(
             headers["Authorization"] = f"Bearer {creds.api_key}"
         if use_openai_compat:
             return ProviderHttpRequest(
-                provider="gemma",
+                provider=provider,
                 url=f"{base}/v1/chat/completions",
                 headers=headers,
                 json_body={
@@ -287,7 +315,7 @@ def build_provider_request(
                 model=resolved_model,
             )
         return ProviderHttpRequest(
-            provider="gemma",
+            provider=provider,
             url=f"{base}/api/chat",
             headers=headers,
             json_body={
@@ -297,6 +325,27 @@ def build_provider_request(
                     "temperature": temperature,
                     "num_predict": max_tokens,
                 },
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            },
+            model=resolved_model,
+        )
+
+    if provider == "vllm":
+        base = (creds.base_url or cfg.vllm_base_url).rstrip("/")
+        headers = {"Content-Type": "application/json"}
+        if creds.api_key:
+            headers["Authorization"] = f"Bearer {creds.api_key}"
+        return ProviderHttpRequest(
+            provider="vllm",
+            url=f"{base}/v1/chat/completions",
+            headers=headers,
+            json_body={
+                "model": resolved_model,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
@@ -350,7 +399,7 @@ def parse_provider_response(provider: ProviderName, payload: dict[str, Any]) -> 
             int(usage.get("output_tokens", 0)),
         )
 
-    if provider in ("openai", "kimi", "nvidia_nim"):
+    if provider in ("openai", "kimi", "nvidia_nim", "vllm"):
         choices = payload.get("choices", [])
         text = ""
         if choices and isinstance(choices[0], dict):
@@ -363,7 +412,7 @@ def parse_provider_response(provider: ProviderName, payload: dict[str, Any]) -> 
             int(usage.get("completion_tokens", 0)),
         )
 
-    if provider == "gemma":
+    if provider in ("gemma", "ollama", "local"):
         # Supports both native Ollama /api/chat and OpenAI-compat /v1/chat/completions
         if "choices" in payload:
             choices = payload.get("choices", [])
@@ -469,7 +518,7 @@ def _deterministic_mock_completion(action: str, user_prompt: str) -> str:
 
 
 class LlmRouter:
-    """Unified SERUM-ready multi-provider LLM router with NDA Tier-D, PII gate, & EU AI Act Art. 50."""
+    """Unified SERUM-ready multi-provider LLM router with 4-tier NDA lattice, air-gap guard, PII gate & Art. 50."""
 
     def __init__(
         self,
@@ -478,36 +527,80 @@ class LlmRouter:
     ) -> None:
         self.settings = settings or get_settings()
         self._http_client = http_client
-        self.invocations: list[AiInvocationAudit] = []
-        self._daily_spend_micros: dict[tuple[str, str], int] = defaultdict(int)
+        self.invocations: deque[AiInvocationAudit] = deque(
+            maxlen=self.settings.invocation_audit_max_entries
+        )
+        self._daily_spend_micros: OrderedDict[tuple[str, str], int] = OrderedDict()
+        self._max_spend_keys = 4096
 
     def daily_spend_micros(self, org_id: str) -> int:
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        return self._daily_spend_micros[(org_id, day)]
+        return self._daily_spend_micros.get((org_id, day), 0)
+
+    def _add_spend_micros(self, day_key: tuple[str, str], delta: int) -> None:
+        cur = self._daily_spend_micros.get(day_key, 0) + max(0, int(delta))
+        if day_key in self._daily_spend_micros:
+            self._daily_spend_micros.move_to_end(day_key)
+        self._daily_spend_micros[day_key] = cur
+        while len(self._daily_spend_micros) > self._max_spend_keys:
+            self._daily_spend_micros.popitem(last=False)
 
     async def complete(self, req: LlmRequest) -> LlmResponse:
-        """Execute a gated completion across any of the 5 direct providers, Dust, or mock."""
-        # 1. Fail-closed NDA Tier-D Gate BEFORE PII scanning or any external egress!
-        assert_document_ai_safe(req.nda_tier, context=f"llm:{req.action}")
+        """Execute a gated completion across direct/local providers, Dust, or mock."""
+        # 1. Fail-closed 4-tier NDA Gate BEFORE PII scanning, cost checks, or any external egress!
+        req_tier = assert_document_ai_safe(req.nda_tier, context=f"llm:{req.action}")
+        all_tiers: list[NdaTier] = [req_tier]
         if req.document_nda_tiers:
-            assert_documents_ai_safe(req.document_nda_tiers, context=f"llm:{req.action}")
+            all_tiers.append(
+                assert_documents_ai_safe(req.document_nda_tiers, context=f"llm:{req.action}")
+            )
+        effective_tier = strictest_nda_tier(all_tiers)
 
-        resolved_model = req.model or (req.credentials.model if req.credentials else "") or DEFAULT_MODELS[req.provider]
+        resolved_model = (
+            req.model
+            or (req.credentials.model if req.credentials else "")
+            or DEFAULT_MODELS[req.provider]
+        )
 
-        # 2. Enforce org daily AI spend cap.
+        # 2. Enforce Tier-C ONPREM_LOCAL lock, EU residency & onprem_airgapped egress BEFORE any HTTP call!
+        target_url: str | None = None
+        if req.provider != "mock":
+            probe_req = build_provider_request(
+                provider=req.provider,
+                system_prompt="",
+                user_prompt="",
+                model=resolved_model,
+                temperature=req.temperature,
+                max_tokens=req.max_tokens,
+                settings=self.settings,
+                credentials=req.credentials,
+                action=req.action,
+            )
+            target_url = probe_req.url
+
+        assert_provider_allowed_for_tier(
+            req.provider,
+            effective_tier,
+            target_url=target_url,
+            settings=self.settings,
+            context=f"llm:{req.action}",
+        )
+
+        # 3. Enforce live tenant daily AI spend cap (raises DailyCostCapExceededError -> HTTP 429).
         day_key = (req.org_id, datetime.now(timezone.utc).strftime("%Y-%m-%d"))
         cap = (
             req.daily_cost_cap_micros
             if req.daily_cost_cap_micros is not None
             else self.settings.default_daily_ai_cost_cap_micros
         )
-        if cap > 0 and self._daily_spend_micros[day_key] >= cap:
+        current_spend = self._daily_spend_micros.get(day_key, 0)
+        if cap > 0 and current_spend >= cap:
             audit = AiInvocationAudit(
                 org_id=req.org_id,
                 provider=req.provider,
                 model=resolved_model,
                 action=req.action,
-                status="UNAVAILABLE",
+                status="blocked",
                 prompt_sha256=_sha256_hex(""),
                 response_sha256=_sha256_hex(""),
                 prompt_preview_scrubbed="",
@@ -515,16 +608,9 @@ class LlmRouter:
                 error_reason="daily_cost_cap_exceeded",
             )
             self.invocations.append(audit)
-            return LlmResponse(
-                status="UNAVAILABLE",
-                provider=req.provider,
-                model=resolved_model,
-                text="",
-                audit=audit,
-                error="Organization daily AI spend cap reached.",
-            )
+            raise DailyCostCapExceededError(req.org_id, current_spend, cap)
 
-        # 3. Wrap untrusted inputs in neutralized XML safety envelope.
+        # 4. Wrap untrusted inputs in neutralized XML safety envelope.
         envelope = build_safe_prompt(
             system_instruction=req.system_instruction,
             untrusted_documents=req.untrusted_documents,
@@ -532,7 +618,7 @@ class LlmRouter:
             task_instruction=req.task_instruction,
         )
 
-        # 4. Run Pre-LLM PII Gate (Rust polo-engine /v1/pii/scan with local regex fallback).
+        # 5. Run Pre-LLM PII Gate (Rust polo-engine /v1/pii/scan with local regex fallback).
         pii_result = await scan_and_redact_pii(
             envelope.user_prompt,
             polo_engine_url=self.settings.polo_engine_url,
@@ -547,7 +633,7 @@ class LlmRouter:
 
         t0 = time.perf_counter()
 
-        # 5. Execute provider (mock or external HTTP).
+        # 6. Execute provider (mock or external/local HTTP).
         if req.provider == "mock":
             response_text = (
                 req.mock_response
@@ -558,7 +644,7 @@ class LlmRouter:
             out_tokens = _estimate_tokens(response_text)
             latency_ms = max(1, int((time.perf_counter() - t0) * 1000))
             cost_micros = _compute_cost_micros("mock", in_tokens, out_tokens)
-            self._daily_spend_micros[day_key] += cost_micros
+            self._add_spend_micros(day_key, cost_micros)
             audit = AiInvocationAudit(
                 org_id=req.org_id,
                 provider="mock",
@@ -650,7 +736,7 @@ class LlmRouter:
             if out_tokens == 0 and text:
                 out_tokens = _estimate_tokens(text)
             cost_micros = _compute_cost_micros(req.provider, in_tokens, out_tokens)
-            self._daily_spend_micros[day_key] += cost_micros
+            self._add_spend_micros(day_key, cost_micros)
 
             audit = AiInvocationAudit(
                 org_id=req.org_id,

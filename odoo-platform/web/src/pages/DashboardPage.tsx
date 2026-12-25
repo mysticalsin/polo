@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -10,38 +10,25 @@ import {
   Target,
   TrendingUp,
 } from 'lucide-react';
-import { odooDeepLink, poloApi } from '../lib/api';
+import { odooDeepLink, poloApi, usePoloQuery } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { formatMicros, toBigIntMicros } from '../lib/micros';
-import type { DashboardSummary } from '../lib/types';
 import { ErrorState, LoadingState, StatusBadge } from '../components/StateViews';
 
 export const DashboardPage: React.FC = () => {
   const { t, locale } = useI18n();
-  const [data, setData] = useState<DashboardSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { data, loading, error, reload } = usePoloQuery('dashboard', (signal) =>
+    poloApi.getDashboard(signal),
+  );
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await poloApi.getDashboard();
-      setData(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load dashboard');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  if (loading) return <LoadingState label={t('common.loading')} rows={5} />;
+  if (loading && !data) return <LoadingState label={t('common.loading')} variant="dashboard" />;
   if (error || !data) {
-    return <ErrorState message={error || 'Dashboard payload unavailable'} onRetry={() => void load()} />;
+    return (
+      <ErrorState
+        message={error || 'Dashboard summary unavailable'}
+        onRetry={() => void reload()}
+      />
+    );
   }
 
   const maxStageMicros = data.stageBreakdown.reduce(
@@ -61,7 +48,7 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Centered Header + Freshness Ribbon + SERUM Badge */}
+      {/* Centered Header + Freshness Ribbon + Governance Badge */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">{t('dashboard.title')}</h1>
@@ -70,15 +57,15 @@ export const DashboardPage: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <StatusBadge tone="neutral">
+          <StatusBadge tone="neutral" className="tabular-nums">
             <Clock className="h-3 w-3" aria-hidden="true" />
-            <span>Freshness: {new Date(data.freshnessUpdatedAt).toLocaleTimeString()}</span>
+            <span>Updated {new Date(data.freshnessUpdatedAt).toLocaleTimeString()}</span>
           </StatusBadge>
           <Link to="/serum" className="no-underline">
             <StatusBadge tone={serumTone}>
               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
-                SERUM ({data.serumEnvironment}): {data.serumStatus.toUpperCase()}
+                AI Governance ({data.serumEnvironment}): {data.serumStatus.toUpperCase()}
               </span>
             </StatusBadge>
           </Link>
@@ -88,7 +75,7 @@ export const DashboardPage: React.FC = () => {
             rel="noreferrer"
             className="polo-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
           >
-            <span>Odoo Pivot / BI</span>
+            <span>Open Odoo Analytics</span>
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
           </a>
         </div>
@@ -98,13 +85,13 @@ export const DashboardPage: React.FC = () => {
       <section aria-label="Executive KPIs" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="polo-card p-5 space-y-2">
           <div className="flex items-center justify-between text-xs" style={{ color: 'var(--fg-secondary)' }}>
-            <span>Weighted Pipeline (Exact Micros)</span>
+            <span>Weighted Pipeline</span>
             <TrendingUp className="h-4 w-4 polo-brand-text" aria-hidden="true" />
           </div>
           <div className="text-2xl font-semibold tabular-nums">
             {formatMicros(data.weightedPipelineMicros, { currency: data.currency, locale })}
           </div>
-          <div className="text-xs" style={{ color: 'var(--fg-secondary)' }}>
+          <div className="text-xs tabular-nums" style={{ color: 'var(--fg-secondary)' }}>
             Gross: {formatMicros(data.totalPipelineMicros, { currency: data.currency, locale })}
           </div>
         </div>
@@ -116,7 +103,7 @@ export const DashboardPage: React.FC = () => {
           </div>
           <div className="text-2xl font-semibold tabular-nums">{data.winRatePct.toFixed(1)}%</div>
           <div className="text-xs" style={{ color: 'var(--success)' }}>
-            Calibrated via MemOS & XGBoost
+            Calibrated from historical bid outcomes
           </div>
         </div>
 
@@ -127,7 +114,7 @@ export const DashboardPage: React.FC = () => {
           </div>
           <div className="text-2xl font-semibold tabular-nums">{data.activeBidsCount}</div>
           <Link to="/pipeline" className="text-xs inline-flex items-center gap-1 polo-brand-text hover:underline">
-            <span>Open 7-stage Kanban</span>
+            <span>Open Pipeline Board</span>
             <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
         </div>
@@ -139,7 +126,7 @@ export const DashboardPage: React.FC = () => {
           </div>
           <div className="text-2xl font-semibold tabular-nums">{data.pendingHumanGates}</div>
           <Link to="/rfp" className="text-xs inline-flex items-center gap-1 polo-brand-text hover:underline">
-            <span>Review BidFacts & Gates</span>
+            <span>Review Bid Claims &amp; Gates</span>
             <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
         </div>
@@ -150,13 +137,13 @@ export const DashboardPage: React.FC = () => {
         <section className="polo-card p-5 lg:col-span-2 space-y-4" aria-label="Pipeline Stage Breakdown">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="text-sm font-semibold">Pipeline Distribution by Canonical Stage</h2>
+              <h2 className="text-sm font-semibold">Pipeline Distribution by Stage</h2>
               <p className="text-xs" style={{ color: 'var(--fg-secondary)' }}>
-                Odoo 18 crm.lead stage_key aggregation (gross vs probability-weighted)
+                Gross vs. probability-weighted deal volume across stages
               </p>
             </div>
             <Link to="/pipeline" className="polo-btn-secondary px-2.5 py-1 text-xs">
-              View All
+              View All Deals
             </Link>
           </div>
 
@@ -164,14 +151,16 @@ export const DashboardPage: React.FC = () => {
             {data.stageBreakdown.map((row) => {
               const gross = toBigIntMicros(row.valueMicros);
               const weighted = toBigIntMicros(row.weightedMicros);
-              const grossPct = Number((gross * 100n) / maxStageMicros);
-              const weightedPct = Number((weighted * 100n) / maxStageMicros);
+              const grossRatio = Math.max(0.04, Math.min(1, Number((gross * 1000n) / maxStageMicros) / 1000));
+              const weightedRatio = Math.max(0.02, Math.min(1, Number((weighted * 1000n) / maxStageMicros) / 1000));
               return (
                 <div key={row.stageKey} className="space-y-1">
                   <div className="flex items-center justify-between text-xs gap-2">
                     <span className="font-medium">
                       {row.label}{' '}
-                      <span style={{ color: 'var(--fg-tertiary)' }}>({row.count})</span>
+                      <span className="tabular-nums" style={{ color: 'var(--fg-tertiary)' }}>
+                        ({row.count})
+                      </span>
                     </span>
                     <span className="tabular-nums font-medium">
                       {formatMicros(row.weightedMicros, { currency: data.currency, locale, compact: true })}{' '}
@@ -185,16 +174,16 @@ export const DashboardPage: React.FC = () => {
                     style={{ backgroundColor: 'var(--surface-sunken)' }}
                   >
                     <div
-                      className="h-full rounded-full opacity-30 absolute inset-y-0 start-0"
+                      className="polo-progress-fill rounded-full opacity-30 absolute inset-0"
                       style={{
-                        width: `${Math.max(4, grossPct)}%`,
+                        transform: `scaleX(${grossRatio})`,
                         backgroundColor: 'var(--brand-primary)',
                       }}
                     />
                     <div
-                      className="h-full rounded-full absolute inset-y-0 start-0"
+                      className="polo-progress-fill rounded-full absolute inset-0"
                       style={{
-                        width: `${Math.max(2, weightedPct)}%`,
+                        transform: `scaleX(${weightedRatio})`,
                         backgroundColor: 'var(--brand-primary)',
                       }}
                     />
@@ -216,7 +205,7 @@ export const DashboardPage: React.FC = () => {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold">{item.actor}</span>
-                  <span className="text-[11px]" style={{ color: 'var(--fg-tertiary)' }}>
+                  <span className="text-[11px] tabular-nums" style={{ color: 'var(--fg-tertiary)' }}>
                     {item.occurredAt}
                   </span>
                 </div>

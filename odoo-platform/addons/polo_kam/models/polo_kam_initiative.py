@@ -107,6 +107,16 @@ class PoloKamInitiative(models.Model):
     handoff_ids = fields.One2many('polo.kam.handoff', 'initiative_id', string='ABC/OM Handoff')
     task_ids = fields.One2many('project.task', 'kam_initiative_id', string='KAM Tasks')
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_polo_kam_init_co_stage_act
+                ON polo_kam_initiative (company_id, stage, last_activity_at DESC, id DESC)
+                WHERE active = TRUE;
+            """
+        )
+
     @api.depends('estimated_value_micros')
     def _compute_estimated_value(self):
         for rec in self:
@@ -222,9 +232,18 @@ class PoloKamInitiative(models.Model):
             if existing_opp_id:
                 raise UserError('Conflict (409): KAM initiative was already converted to an opportunity.')
 
-            s1_stage = self.env['crm.stage'].search([('stage_key', '=', 's1_ongoing')], limit=1)
+            stage_co_domain = ['|', ('company_id', '=', self.company_id.id), ('company_id', '=', False)]
+            s1_stage = self.env['crm.stage'].search(
+                [('stage_key', '=', 's1_ongoing')] + stage_co_domain,
+                order='company_id asc, sequence asc',
+                limit=1,
+            )
             if not s1_stage:
-                s1_stage = self.env['crm.stage'].search([('stage_key', '=', 's1_lead')], limit=1)
+                s1_stage = self.env['crm.stage'].search(
+                    [('stage_key', '=', 's1_lead')] + stage_co_domain,
+                    order='company_id asc, sequence asc',
+                    limit=1,
+                )
 
             opportunity = self.env['crm.lead'].with_company(self.company_id).create({
                 'name': self.title,

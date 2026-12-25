@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import unicodedata
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -23,7 +25,7 @@ from app.hindsight_memory import (
 )
 from app.llm_router import AiInvocationAudit, LlmRequest, LlmRouter, ProviderCredentials, ProviderName
 from app.security import (
-    SerumAgentPolicy,
+    NdaTier,
     SerumPolicyClient,
     SerumPolicyDecision,
     SerumPolicyDeniedError,
@@ -32,6 +34,7 @@ from app.security import (
     is_document_ai_safe,
     post_polo_engine_json,
     sanitize_untrusted_text,
+    strictest_nda_tier,
 )
 
 logger = logging.getLogger(__name__)
@@ -181,8 +184,9 @@ def dedupe_observations(observations: list[EvidenceObservation]) -> list[Evidenc
 
 
 def score_evidence_local(observations: list[EvidenceObservation]) -> EvidenceScoreResult:
-    """Exact ADR-0004 noisy-OR scoring fallback (byte-identical arithmetic to Rust polo-engine)."""
-    if not observations:
+    """Exact ADR-0004 noisy-OR scoring fallback (deduplicated + ROUND_HALF_UP matching Rust/Odoo)."""
+    deduped = dedupe_observations(observations)
+    if not deduped:
         return EvidenceScoreResult(
             score=0.0,
             confidence_bps=0,
@@ -192,11 +196,11 @@ def score_evidence_local(observations: list[EvidenceObservation]) -> EvidenceSco
             scorer_source="local-fallback",
         )
 
-    contradicted = any(obs.kind == "contradiction" for obs in observations)
-    has_primary = any(EVIDENCE_WEIGHTS[obs.kind][1] for obs in observations)
+    contradicted = any(obs.kind == "contradiction" for obs in deduped)
+    has_primary = any(EVIDENCE_WEIGHTS[obs.kind][1] for obs in deduped)
 
     remaining = 1.0
-    for obs in observations:
+    for obs in deduped:
         weight = EVIDENCE_WEIGHTS[obs.kind][0]
         remaining *= 1.0 - weight
 
@@ -213,10 +217,10 @@ def score_evidence_local(observations: list[EvidenceObservation]) -> EvidenceSco
         band = "POSSIBLE"
 
     if contradicted:
-        detail = next((o.detail for o in observations if o.kind == "contradiction"), "sources disagree")
+        detail = next((o.detail for o in deduped if o.kind == "contradiction"), "sources disagree")
         rationale = f"Held: {detail}."
     else:
-        labels = [EVIDENCE_WEIGHTS[o.kind][2] for o in observations if o.kind != "contradiction"]
+        labels = [EVIDENCE_WEIGHTS[o.kind][2] for o in deduped if o.kind != "contradiction"]
         if not labels:
             rationale = "No supporting evidence."
         else:
@@ -228,14 +232,27 @@ def score_evidence_local(observations: list[EvidenceObservation]) -> EvidenceSco
                 else f"{cap} — but nothing on file states this requirement directly."
             )
 
+    confidence_bps = int(math.floor(score * 10_000.0 + 0.5)) if score > 0.0 else 0
     return EvidenceScoreResult(
         score=score,
-        confidence_bps=int(round(score * 10_000)) if score > 0 else 0,
+        confidence_bps=confidence_bps,
         band=band,
         has_primary=has_primary,
         rationale=rationale,
         scorer_source="local-fallback",
     )
+
+
+def _serialize_observations_for_engine(observations: list[EvidenceObservation]) -> list[dict[str, Any]]:
+    return [
+        {
+            "kind": o.kind,
+            "detail": o.detail,
+            **({"sourceUrl": o.source_url} if o.source_url else {}),
+            **({"sourceChunkId": o.source_chunk_id} if o.source_chunk_id else {}),
+        }
+        for o in observations
+    ]
 
 
 async def score_evidence_via_engine(
@@ -246,18 +263,9 @@ async def score_evidence_via_engine(
     s2s_secret: str | None = None,
 ) -> EvidenceScoreResult:
     """Invoke Rust polo-engine POST /v1/evidence/score (S2S HMAC signed) with ADR-0004 local fallback."""
+    deduped = dedupe_observations(observations)
     if polo_engine_url:
-        payload = {
-            "observations": [
-                {
-                    "kind": o.kind,
-                    "detail": o.detail,
-                    **({"sourceUrl": o.source_url} if o.source_url else {}),
-                    **({"sourceChunkId": o.source_chunk_id} if o.source_chunk_id else {}),
-                }
-                for o in observations
-            ]
-        }
+        payload = {"observations": _serialize_observations_for_engine(deduped)}
         try:
             resp = await post_polo_engine_json(
                 polo_engine_url,
@@ -280,7 +288,58 @@ async def score_evidence_via_engine(
         except (httpx.HTTPError, ValueError, KeyError):
             pass
 
-    return score_evidence_local(observations)
+    return score_evidence_local(deduped)
+
+
+async def score_evidence_batch_via_engine(
+    items: list[tuple[str, list[EvidenceObservation]]],
+    *,
+    polo_engine_url: str | None = None,
+    http_client: httpx.AsyncClient | None = None,
+    s2s_secret: str | None = None,
+) -> list[EvidenceScoreResult]:
+    """Batch-score compliance evidence via single Rust POST /v1/evidence/score-batch call (1 RTT)."""
+    if not items:
+        return []
+    deduped_items = [(item_id, dedupe_observations(obs)) for item_id, obs in items]
+    if polo_engine_url:
+        payload = {
+            "items": [
+                {
+                    "id": item_id,
+                    "observations": _serialize_observations_for_engine(obs),
+                }
+                for item_id, obs in deduped_items
+            ]
+        }
+        try:
+            resp = await post_polo_engine_json(
+                polo_engine_url,
+                "/v1/evidence/score-batch",
+                payload,
+                s2s_secret=s2s_secret,
+                http_client=http_client,
+                timeout=10.0,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                raw_results = data.get("results", [])
+                if isinstance(raw_results, list) and len(raw_results) == len(deduped_items):
+                    return [
+                        EvidenceScoreResult(
+                            score=float(row["score"]),
+                            confidence_bps=int(row["confidence_bps"]),
+                            band=row.get("band"),
+                            has_primary=bool(row["has_primary"]),
+                            rationale=str(row["rationale"]),
+                            scorer_source="polo-engine",
+                        )
+                        for row in raw_results
+                    ]
+        except (httpx.HTTPError, ValueError, KeyError):
+            pass
+
+    return [score_evidence_local(obs) for _, obs in deduped_items]
 
 
 async def normalize_claim_via_engine(
@@ -392,7 +451,6 @@ class ComplianceProposeRequest(BaseModel):
     existing_row: ComplianceRowSnapshot | None = None
     approval_confirmed: bool = False
     serum_environment: str | None = None
-    serum_policy: SerumAgentPolicy | None = None
     nda_tier: str = "standard"
 
 
@@ -469,7 +527,6 @@ class RfpRunRequest(BaseModel):
     gate1_approval_confirmed: bool | None = None
     gate2_approval_confirmed: bool | None = None
     serum_environment: str | None = None
-    serum_policy: SerumAgentPolicy | None = None
     provider: ProviderName = "mock"
     credentials: ProviderCredentials | None = None
 
@@ -628,23 +685,33 @@ class RfpPipelineEngine:
             http_client=self._http_client,
             serum_client=self.serum_client,
         )
-        self._runs: dict[str, RfpOrchestrationState] = {}
+        self._max_runs = max(8, int(self.settings.rfp_runs_max_entries))
+        self._runs: OrderedDict[str, RfpOrchestrationState] = OrderedDict()
+
+    def _store_run(self, orchestration_id: str, state: RfpOrchestrationState) -> None:
+        if orchestration_id in self._runs:
+            self._runs.move_to_end(orchestration_id)
+        self._runs[orchestration_id] = state
+        while len(self._runs) > self._max_runs:
+            self._runs.popitem(last=False)
 
     def get_run(self, orchestration_id: str) -> RfpOrchestrationState | None:
-        return self._runs.get(orchestration_id)
+        state = self._runs.get(orchestration_id)
+        if state is not None:
+            self._runs.move_to_end(orchestration_id)
+        return state
 
     async def propose_compliance_fact(self, req: ComplianceProposeRequest) -> ComplianceProposeOutcome:
         """Propose a single immutable BidFact (ADR-0003 & ADR-0004). Never mutates ComplianceRow."""
         # 1. Fail-closed NDA Tier-D Gate
         assert_document_ai_safe(req.nda_tier, context="rfp_compliance_propose")
 
-        # 2. SERUM Agent Runtime Policy Gate (ADR-0003: approval_confirmed=True & autonomy=='propose-only')
+        # 2. Authoritative SERUM Agent Runtime Policy Gate (NEVER trusts caller-supplied policy!)
         decision = self.serum_client.evaluate_agent_policy(
             org_id=req.org_id,
             agent_id="rfp-compliance-proposer",
             approval_confirmed=req.approval_confirmed,
             environment=req.serum_environment,
-            policy=req.serum_policy,
             require_propose_only=True,
         )
         if not decision.allowed:
@@ -801,7 +868,7 @@ class RfpPipelineEngine:
             gate1_approval_confirmed=effective_compliance_approval,
             gate2_approval_confirmed=False,
         )
-        self._runs[orchestration_id] = state
+        self._store_run(orchestration_id, state)
 
         def emit(
             stage: str,
@@ -826,8 +893,12 @@ class RfpPipelineEngine:
                 if status != "failed":
                     state.stages_completed.append(stage)
 
-        # Stage 1: orchestrate — fail-closed NDA Tier-D check across ALL chunks!
-        assert_documents_ai_safe([c.nda_tier for c in req.chunks], context="rfp_pipeline:orchestrate")
+        # Stage 1: orchestrate — fail-closed 4-tier NDA check across ALL chunks!
+        workspace_nda_tier = (
+            assert_documents_ai_safe([c.nda_tier for c in req.chunks], context="rfp_pipeline:orchestrate")
+            if req.chunks
+            else NdaTier.STANDARD
+        )
         emit("orchestrate", 10, len(req.chunks), "running", "Validated workspace, tenant scope, and NDA tiers.")
 
         # Stage 2: requirement_extract
@@ -847,6 +918,7 @@ class RfpPipelineEngine:
                 org_id=req.org_id,
                 texts=[r.text for r in requirements],
                 input_type="search_document",
+                nda_tier=workspace_nda_tier.value,
             )
         emit(
             "embed_requirement",
@@ -876,86 +948,131 @@ class RfpPipelineEngine:
             f"Matched Spotlight References across {len(requirements)} requirements.",
         )
 
-        # Stage 5: compliance_fill (SERUM propose-only BidFact ledger — forwards approval_confirmed from Gate 1!)
+        # Stage 5: compliance_fill — authoritative SERUM gate + single batched /v1/evidence/score-batch RTT!
         chunk_map = {c.chunk_id: c for c in req.chunks}
         chunk_text_map = {c.chunk_id: c.text for c in req.chunks}
         row_by_req = {row.requirement_id: row for row in rows_snapshot}
+        dismissed_hashes = set(req.dismissed_value_hashes)
 
         proposed_facts: list[BidFactProposal] = []
-        serum_denied_reason: str | None = None
+        if requirements:
+            policy_decision = self.serum_client.evaluate_agent_policy(
+                org_id=req.org_id,
+                agent_id="rfp-compliance-proposer",
+                approval_confirmed=effective_compliance_approval,
+                environment=req.serum_environment,
+                require_propose_only=True,
+            )
+            if not policy_decision.allowed:
+                state.status = "denied"
+                state.error = policy_decision.reason
+                emit("compliance_fill", 50, 0, "denied", policy_decision.reason)
+                return state
 
-        for r in requirements:
-            observations: list[EvidenceObservation] = []
-            citations: list[BidFactCitation] = []
-            src_chunk = chunk_map.get(r.source_chunk_id) if r.source_chunk_id else None
+            candidates: list[
+                tuple[RfpRequirement, str, str, str, list[EvidenceObservation], list[BidFactCitation]]
+            ] = []
+            for r in requirements:
+                target_row = row_by_req.get(r.requirement_id)
+                if target_row is not None and target_row.filled_by_human:
+                    continue
 
-            if src_chunk is not None:
-                quote = r.text if verify_quote_in_chunk(r.text, src_chunk.text) else src_chunk.text[:120].strip()
-                if len(quote) >= MIN_QUOTE_CHARS and verify_quote_in_chunk(quote, src_chunk.text):
+                observations: list[EvidenceObservation] = []
+                citations: list[BidFactCitation] = []
+                src_chunk = chunk_map.get(r.source_chunk_id) if r.source_chunk_id else None
+                item_nda = src_chunk.nda_tier if src_chunk else workspace_nda_tier.value
+                assert_document_ai_safe(item_nda, context="rfp_compliance_propose")
+
+                if src_chunk is not None:
+                    quote = r.text if verify_quote_in_chunk(r.text, src_chunk.text) else src_chunk.text[:120].strip()
+                    if len(quote) >= MIN_QUOTE_CHARS and verify_quote_in_chunk(quote, src_chunk.text):
+                        observations.append(
+                            EvidenceObservation(
+                                kind="rfp.stated-in-document",
+                                detail=f"RFP p.{src_chunk.page_start} states: {r.code}",
+                                source_chunk_id=src_chunk.chunk_id,
+                            )
+                        )
+                        citations.append(
+                            BidFactCitation(
+                                source_chunk_id=src_chunk.chunk_id,
+                                quote=quote,
+                                page_start=src_chunk.page_start,
+                                page_end=src_chunk.page_end,
+                            )
+                        )
+
+                top_refs = story_matches.get(r.requirement_id, [])
+                if top_refs and top_refs[0].score >= 0.25:
                     observations.append(
                         EvidenceObservation(
-                            kind="rfp.stated-in-document",
-                            detail=f"RFP p.{src_chunk.page_start} states: {r.code}",
-                            source_chunk_id=src_chunk.chunk_id,
-                        )
-                    )
-                    citations.append(
-                        BidFactCitation(
-                            source_chunk_id=src_chunk.chunk_id,
-                            quote=quote,
-                            page_start=src_chunk.page_start,
-                            page_end=src_chunk.page_end,
+                            kind="library.delivered-project",
+                            detail=f"Validated reference '{top_refs[0].title}' ({top_refs[0].reference_id})",
+                            source_url=f"polo://references/{top_refs[0].reference_id}",
                         )
                     )
 
-            top_refs = story_matches.get(r.requirement_id, [])
-            if top_refs and top_refs[0].score >= 0.25:
-                observations.append(
-                    EvidenceObservation(
-                        kind="library.delivered-project",
-                        detail=f"Validated reference '{top_refs[0].title}' ({top_refs[0].reference_id})",
-                        source_url=f"polo://references/{top_refs[0].reference_id}",
+                if r.source_chunk_id is None and not citations:
+                    continue
+                verified_citations = [
+                    cit
+                    for cit in citations
+                    if (ct := chunk_text_map.get(cit.source_chunk_id)) is not None
+                    and verify_quote_in_chunk(cit.quote, ct)
+                ]
+                if citations and not verified_citations:
+                    continue
+
+                subject_id = target_row.row_id if target_row else f"row-{r.requirement_id}"
+                claim_text = (
+                    f"Compliant with {r.code}: {r.text}"
+                    if not top_refs
+                    else f"Compliant with {r.code} (evidenced by {top_refs[0].title}): {r.text}"
+                ).strip()
+                if not claim_text:
+                    continue
+
+                value_hash = claim_value_hash_local(claim_text)
+                if value_hash in dismissed_hashes:
+                    continue
+
+                deduped_obs = dedupe_observations(observations)
+                candidates.append((r, subject_id, claim_text, value_hash, deduped_obs, verified_citations))
+
+            batch_scores = await score_evidence_batch_via_engine(
+                [(r.requirement_id, obs) for r, _, _, _, obs, _ in candidates],
+                polo_engine_url=self.settings.polo_engine_url,
+                http_client=self._http_client,
+                s2s_secret=self.settings.s2s_secret,
+            )
+
+            for (r, subject_id, claim_text, value_hash, deduped_obs, verified_citations), scored in zip(
+                candidates, batch_scores, strict=True
+            ):
+                if scored.band is None:
+                    continue
+                proposed_facts.append(
+                    BidFactProposal(
+                        org_id=req.org_id,
+                        subject_type="compliance_row",
+                        subject_id=subject_id,
+                        requirement_id=r.requirement_id,
+                        status="PROPOSED",
+                        verdict="YES",
+                        claim=claim_text,
+                        value_hash=value_hash,
+                        evidence_kinds=[obs.kind for obs in deduped_obs],
+                        score=scored.score,
+                        confidence_bps=scored.confidence_bps,
+                        band=scored.band,
+                        has_primary=scored.has_primary,
+                        rationale=scored.rationale,
+                        assessment_status="ASSESSED",
+                        produced_by_agent_key="rfp-compliance-proposer",
+                        citations=verified_citations,
+                        scorer_source=scored.scorer_source,
                     )
                 )
-
-            target_row = row_by_req.get(r.requirement_id)
-            subject_id = target_row.row_id if target_row else f"row-{r.requirement_id}"
-            claim_text = (
-                f"Compliant with {r.code}: {r.text}"
-                if not top_refs
-                else f"Compliant with {r.code} (evidenced by {top_refs[0].title}): {r.text}"
-            )
-
-            outcome = await self.propose_compliance_fact(
-                ComplianceProposeRequest(
-                    org_id=req.org_id,
-                    subject_id=subject_id,
-                    requirement_id=r.requirement_id,
-                    claim=claim_text,
-                    verdict="YES",
-                    observations=observations,
-                    citations=citations,
-                    source_chunks=chunk_text_map,
-                    requirement_source_chunk_id=r.source_chunk_id,
-                    dismissed_value_hashes=req.dismissed_value_hashes,
-                    existing_row=target_row,
-                    approval_confirmed=effective_compliance_approval,
-                    serum_environment=req.serum_environment,
-                    serum_policy=req.serum_policy,
-                    nda_tier=src_chunk.nda_tier if src_chunk else "standard",
-                )
-            )
-            if outcome.policy_decision and not outcome.policy_decision.allowed:
-                serum_denied_reason = outcome.policy_decision.reason
-                break
-            if outcome.proposed and outcome.bid_fact is not None:
-                proposed_facts.append(outcome.bid_fact)
-
-        if serum_denied_reason is not None:
-            state.status = "denied"
-            state.error = serum_denied_reason
-            emit("compliance_fill", 50, 0, "denied", serum_denied_reason)
-            return state
 
         state.bid_facts = proposed_facts
         emit(
@@ -970,7 +1087,7 @@ class RfpPipelineEngine:
         memory_allowed = (
             self.memory_client.enabled
             and not req.ai_opt_out
-            and all(is_document_ai_safe(c.nda_tier) for c in req.chunks)
+            and workspace_nda_tier != NdaTier.TIER_D_NO_AI
         )
         memory_lessons_parts: list[str] = []
         if memory_allowed:
@@ -991,7 +1108,7 @@ class RfpPipelineEngine:
                     tags=recall_tags,
                     tags_match="any_strict",
                     budget="mid",
-                    nda_tier="standard",
+                    nda_tier=workspace_nda_tier.value,
                     ai_opt_out=req.ai_opt_out,
                 )
                 for item in recalled.get("results", [])[:6]:
@@ -1005,7 +1122,7 @@ class RfpPipelineEngine:
                 mm = await self.memory_client.get_mental_model(
                     req.org_id,
                     DEFAULT_ORG_MENTAL_MODEL_ID,
-                    nda_tier="standard",
+                    nda_tier=workspace_nda_tier.value,
                     ai_opt_out=req.ai_opt_out,
                 )
                 mm_content = str(mm.get("content") or "").strip()
@@ -1039,6 +1156,7 @@ class RfpPipelineEngine:
                 action="section_draft",
                 provider=req.provider,
                 credentials=req.credentials,
+                nda_tier=workspace_nda_tier.value,
                 system_instruction=draft_system_instruction,
                 task_instruction=f"Draft the executive & technical section for '{req.proposal_title}'.",
                 untrusted_documents=doc_payload,
@@ -1099,6 +1217,7 @@ class RfpPipelineEngine:
                 action="legal_scan",
                 provider=req.provider,
                 credentials=req.credentials,
+                nda_tier=workspace_nda_tier.value,
                 system_instruction=(
                     "Review RFP documents from Legal, Finance, Marketing, PreSales, and BidMgr perspectives. "
                     "Return JSON with key 'issues'."
@@ -1258,7 +1377,7 @@ class RfpPipelineEngine:
                             "orchestration_id": orchestration_id,
                             "module": "rfp",
                         },
-                        nda_tier="standard",
+                        nda_tier=workspace_nda_tier.value,
                         ai_opt_out=req.ai_opt_out,
                     )
                     state.memory_retained = True

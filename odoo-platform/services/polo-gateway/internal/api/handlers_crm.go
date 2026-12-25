@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -32,12 +33,56 @@ func (g *Gateway) handleDashboardExecutive(w http.ResponseWriter, r *http.Reques
 	if actor.AllowedCountries != nil {
 		oppDomain = append(oppDomain, []any{"country_id.code", "in", actor.AllowedCountries})
 	}
-	opps, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "crm.lead", oppDomain, odoo.SearchOptions{
-		Fields: []string{"id", "stage_key", "value_micros", "probability"},
-		Limit:  200,
-	})
-	if err != nil {
-		writeOdooError(w, err)
+	var (
+		opps         []map[string]any
+		oppErr       error
+		pendingGates int
+		currencyCode = "EUR"
+		recentAudit  []map[string]any
+	)
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		opps, oppErr = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "crm.lead", oppDomain, odoo.SearchOptions{
+			Fields: []string{"id", "stage_key", "value_micros", "probability"},
+			Limit:  2000,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		pendingGates, _ = g.Odoo.SearchCount(r.Context(), actor.CompanyID, "polo.approval.gate", []any{
+			[]any{"status", "=", "pending"},
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		if compRows, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "res.company", []any{[]any{"id", "=", actor.CompanyID}}, odoo.SearchOptions{
+			Fields: []string{"currency_id"},
+			Limit:  1,
+		}); err == nil && len(compRows) > 0 {
+			if pair, ok := compRows[0]["currency_id"].([]any); ok && len(pair) >= 2 {
+				if name, ok := pair[1].(string); ok && len(name) >= 3 {
+					currencyCode = name
+				}
+			}
+		}
+	}()
+	// SEC-06: Only read polo.audit.log if the caller explicitly holds audit-log:read!
+	if actor.HasPermission("audit-log:read") {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			recentAudit, _ = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.audit.log", nil, odoo.SearchOptions{
+				Fields: []string{"id", "entry_uuid", "action", "model_name", "actor_ref", "occurred_at"},
+				Order:  "occurred_at desc, id desc",
+				Limit:  10,
+			})
+		}()
+	}
+	wg.Wait()
+	if oppErr != nil {
+		writeOdooError(w, oppErr)
 		return
 	}
 
@@ -59,7 +104,14 @@ func (g *Gateway) handleDashboardExecutive(w http.ResponseWriter, r *http.Reques
 		}
 		val, _ := bodyInt64(opp, "value_micros")
 		prob := floatFromAny(opp["probability"])
-		wVal := int64(float64(val) * (prob / 100.0))
+		if prob < 0 {
+			prob = 0
+		} else if prob > 100 {
+			prob = 100
+		}
+		// Exact integer basis-point half-up arithmetic (avoids IEEE-754 float64 precision loss)
+		bps := int64(prob*100.0 + 0.5)
+		wVal := (val*bps + 5000) / 10000
 
 		agg, ok := byStage[sk]
 		if !ok {
@@ -112,14 +164,6 @@ func (g *Gateway) handleDashboardExecutive(w http.ResponseWriter, r *http.Reques
 		})
 	}
 
-	pendingGates, _ := g.Odoo.SearchCount(r.Context(), actor.CompanyID, "polo.approval.gate", []any{
-		[]any{"status", "=", "pending"},
-	})
-	recentAudit, _ := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.audit.log", nil, odoo.SearchOptions{
-		Fields: []string{"id", "entry_uuid", "action", "model_name", "actor_ref", "occurred_at"},
-		Order:  "occurred_at desc, id desc",
-		Limit:  10,
-	})
 	activity := make([]map[string]any, 0, len(recentAudit))
 	for _, a := range recentAudit {
 		activity = append(activity, map[string]any{
@@ -133,7 +177,7 @@ func (g *Gateway) handleDashboardExecutive(w http.ResponseWriter, r *http.Reques
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"currency":               "EUR",
+		"currency":               currencyCode,
 		"weightedPipelineMicros": strconv.FormatInt(weightedMicros, 10),
 		"totalPipelineMicros":    strconv.FormatInt(totalMicros, 10),
 		"winRatePct":             winRate,
@@ -145,6 +189,29 @@ func (g *Gateway) handleDashboardExecutive(w http.ResponseWriter, r *http.Reques
 		"stageBreakdown":         breakdown,
 		"recentActivity":         activity,
 	})
+}
+
+// resolveStageID resolves a canonical stage_key to the tenant-scoped crm.stage record ID
+// so writes to crm.lead mutate the authoritative stage_id FK rather than readonly stage_key.
+func (g *Gateway) resolveStageID(r *http.Request, companyID int, stageKey string) int {
+	if g.Odoo == nil || stageKey == "" {
+		return 0
+	}
+	rows, err := g.Odoo.SearchRead(r.Context(), companyID, "crm.stage", []any{
+		[]any{"stage_key", "=", stageKey},
+		"|",
+		[]any{"company_id", "=", companyID},
+		[]any{"company_id", "=", false},
+	}, odoo.SearchOptions{Fields: []string{"id", "company_id"}, Order: "company_id asc, sequence asc, id asc", Limit: 2})
+	if err != nil || len(rows) == 0 {
+		return 0
+	}
+	for _, row := range rows {
+		if intFromAny(row["company_id"]) == companyID {
+			return intFromAny(row["id"])
+		}
+	}
+	return intFromAny(rows[0]["id"])
 }
 
 // ===== Opportunities =====
@@ -193,15 +260,19 @@ func (g *Gateway) handleCreateOpportunity(w http.ResponseWriter, r *http.Request
 	vals := map[string]any{
 		"name":        strings.TrimSpace(name),
 		"type":        "opportunity",
-		"stage_key":   stage,
 		"legacy_uuid": uuid.NewString(),
+	}
+	if stageID := g.resolveStageID(r, actor.CompanyID, stage); stageID > 0 {
+		vals["stage_id"] = stageID
+	} else {
+		vals["stage_key"] = stage
 	}
 	if desc, ok := body["description"].(string); ok {
 		vals["description"] = desc
 	}
 	if micros, ok := bodyInt64(body, "valueMicros"); ok {
+		// value_micros is canonical; Odoo crm.lead derives expected_revenue deterministically
 		vals["value_micros"] = micros
-		vals["expected_revenue"] = float64(micros) / 1_000_000.0
 	}
 	if cid, ok := body["companyId"].(string); ok && cid != "" {
 		if pid, err := g.Odoo.ResolveIDByUUID(r.Context(), actor.CompanyID, "res.partner", cid); err == nil {
@@ -213,7 +284,7 @@ func (g *Gateway) handleCreateOpportunity(w http.ResponseWriter, r *http.Request
 		writeOdooError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "legacyUuid": vals["legacy_uuid"], "name": vals["name"], "stage": vals["stage_key"], "stageKey": vals["stage_key"]})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "legacyUuid": vals["legacy_uuid"], "name": vals["name"], "stage": stage, "stageKey": stage})
 }
 
 func (g *Gateway) handleGetOpportunity(w http.ResponseWriter, r *http.Request) {
@@ -235,19 +306,27 @@ func (g *Gateway) handleGetOpportunity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "Opportunity not found")
 		return
 	}
-	if actor.AllowedCountries != nil {
-		if cidPair, ok := rows[0]["country_id"].([]any); ok && len(cidPair) >= 1 {
-			if cid, ok := cidPair[0].(float64); ok && int(cid) > 0 {
-				if cRows, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "res.country", []any{[]any{"id", "=", int(cid)}}, odoo.SearchOptions{Fields: []string{"code"}, Limit: 1}); err == nil && len(cRows) > 0 {
-					if cc, ok := cRows[0]["code"].(string); ok && cc != "" && !actor.CanAccessCountry(cc) {
-						writeError(w, http.StatusForbidden, "country_scope_denied", "Opportunity outside allowed UserGroup countries")
-						return
-					}
+	if !g.checkOpportunityCountryScope(r, actor, rows[0]) {
+		writeError(w, http.StatusForbidden, "country_scope_denied", "Opportunity outside allowed UserGroup countries")
+		return
+	}
+	writeJSON(w, http.StatusOK, rows[0])
+}
+
+func (g *Gateway) checkOpportunityCountryScope(r *http.Request, actor *auth.Actor, row map[string]any) bool {
+	if actor.AllowedCountries == nil {
+		return true
+	}
+	if cidPair, ok := row["country_id"].([]any); ok && len(cidPair) >= 1 {
+		if cid, ok := cidPair[0].(float64); ok && int(cid) > 0 {
+			if cRows, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "res.country", []any{[]any{"id", "=", int(cid)}}, odoo.SearchOptions{Fields: []string{"code"}, Limit: 1}); err == nil && len(cRows) > 0 {
+				if cc, ok := cRows[0]["code"].(string); ok && cc != "" {
+					return actor.CanAccessCountry(cc)
 				}
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, rows[0])
+	return true
 }
 
 func (g *Gateway) handleUpdateOpportunity(w http.ResponseWriter, r *http.Request) {
@@ -256,6 +335,14 @@ func (g *Gateway) handleUpdateOpportunity(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		writeOdooError(w, err)
 		return
+	}
+	if actor.AllowedCountries != nil {
+		if rows, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "crm.lead", []any{[]any{"id", "=", id}}, odoo.SearchOptions{Fields: []string{"id", "country_id"}, Limit: 1}); err == nil && len(rows) > 0 {
+			if !g.checkOpportunityCountryScope(r, actor, rows[0]) {
+				writeError(w, http.StatusForbidden, "country_scope_denied", "Opportunity outside allowed UserGroup countries")
+				return
+			}
+		}
 	}
 	var body map[string]any
 	if !decodeJSONBody(w, r, &body) {
@@ -273,7 +360,6 @@ func (g *Gateway) handleUpdateOpportunity(w http.ResponseWriter, r *http.Request
 	}
 	if micros, ok := bodyInt64(body, "valueMicros"); ok {
 		vals["value_micros"] = micros
-		vals["expected_revenue"] = float64(micros) / 1_000_000.0
 	}
 	if _, err := g.Odoo.Write(r.Context(), actor.CompanyID, "crm.lead", []int{id}, vals); err != nil {
 		writeOdooError(w, err)
@@ -309,7 +395,13 @@ func (g *Gateway) handleOpportunityStage(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_stage", "Unknown canonical pipeline stage")
 		return
 	}
-	if _, err := g.Odoo.Write(r.Context(), actor.CompanyID, "crm.lead", []int{id}, map[string]any{"stage_key": stage}); err != nil {
+	writeVals := map[string]any{}
+	if stageID := g.resolveStageID(r, actor.CompanyID, stage); stageID > 0 {
+		writeVals["stage_id"] = stageID
+	} else {
+		writeVals["stage_key"] = stage
+	}
+	if _, err := g.Odoo.Write(r.Context(), actor.CompanyID, "crm.lead", []int{id}, writeVals); err != nil {
 		writeOdooError(w, err)
 		return
 	}

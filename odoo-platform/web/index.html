@@ -6,31 +6,11 @@
     <meta name="theme-color" content="#006b4f" />
     <meta
       name="description"
-      content="Polo PreSales Cockpit — Intelligent Bid Piloting, RFP Automation, Account 360° & SERUM AI Governance on Odoo 18 Community"
+      content="Polo 360° PreSales Cockpit — Bid Piloting, RFP Automation, Account 360° & AI Governance on Odoo 18 Community"
     />
     <title>Polo PreSales — Cockpit</title>
-    <!-- Persist theme & RTL locale strictly before first paint (zero FOUC) -->
-    <script>
-      (function () {
-        try {
-          var savedTheme = localStorage.getItem('polo-theme');
-          var theme =
-            savedTheme === 'dark' || savedTheme === 'light'
-              ? savedTheme
-              : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-                ? 'dark'
-                : 'light';
-          document.documentElement.setAttribute('data-theme', theme);
-          var savedLocale = localStorage.getItem('polo-locale') || 'en';
-          var allowed = ['en', 'fr', 'es', 'de', 'pt', 'it', 'ar'];
-          var locale = allowed.indexOf(savedLocale) >= 0 ? savedLocale : 'en';
-          document.documentElement.setAttribute('lang', locale);
-          document.documentElement.setAttribute('dir', locale === 'ar' ? 'rtl' : 'ltr');
-        } catch (_e) {
-          document.documentElement.setAttribute('data-theme', 'light');
-        }
-      })();
-    </script>
+    <!-- Synchronous external script prevents FOUC while enforcing strict CSP (script-src 'self') -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

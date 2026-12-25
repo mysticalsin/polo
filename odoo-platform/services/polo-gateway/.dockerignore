@@ -1,0 +1,8 @@
+# Ignore test files, benchmarks, and git metadata so test/bench edits NEVER bust Docker compile cache
+.git/
+.gitignore
+bench/
+*_test.go
+testdata/
+*.log
+README.md

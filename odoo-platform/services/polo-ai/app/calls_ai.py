@@ -14,12 +14,13 @@ from app.config import Settings, get_settings
 from app.hindsight_memory import HindsightMemoryClient, build_polo_tags
 from app.llm_router import AiInvocationAudit, LlmRequest, LlmRouter, ProviderCredentials, ProviderName
 from app.security import (
-    SerumAgentPolicy,
     SerumPolicyClient,
     SerumPolicyDecision,
     SerumPolicyDeniedError,
     assert_document_ai_safe,
+    assert_provider_allowed_for_tier,
     is_document_ai_safe,
+    validate_outbound_url,
     validate_public_url,
 )
 
@@ -75,7 +76,6 @@ class CallAnalyzeRequest(BaseModel):
     credentials: ProviderCredentials | None = None
     approval_confirmed: bool = False
     serum_environment: str | None = None
-    serum_policy: SerumAgentPolicy | None = None
 
 
 class CallAnalysisResult(BaseModel):
@@ -136,15 +136,22 @@ class DeepgramClient:
         multichannel: bool = False,
         api_key_override: str | None = None,
     ) -> DeepgramTranscriptionResult:
-        """Transcribe an audio URL via Deepgram Nova-3 (blocked for NDA Tier-D & private URLs)."""
-        assert_document_ai_safe(nda_tier, context="deepgram_transcription")
+        """Transcribe an audio URL via Deepgram Nova-3 (blocked for NDA Tier-C/D, air-gap & private URLs)."""
+        url = f"{self.settings.deepgram_base_url.rstrip('/')}/v1/listen"
+        assert_provider_allowed_for_tier(
+            "deepgram",
+            nda_tier,
+            target_url=url,
+            settings=self.settings,
+            context="deepgram_transcription",
+        )
         safe_url = validate_public_url(audio_url, allow_http=False, resolve_dns=False)
+        validate_outbound_url(safe_url, settings=self.settings, allow_http=False, purpose="deepgram_audio_url")
 
         api_key = api_key_override if api_key_override is not None else self.settings.deepgram_api_key
         if not api_key:
             raise RuntimeError("DEEPGRAM_API_KEY is required for live audio URL transcription.")
 
-        url = f"{self.settings.deepgram_base_url.rstrip('/')}/v1/listen"
         params = self.build_listen_params(language=language, multichannel=multichannel)
         headers = {
             "Authorization": f"Token {api_key}",
@@ -213,8 +220,8 @@ class CallIntelligenceService:
         # 1. Fail-closed NDA Tier-D check BEFORE Deepgram or LLM!
         assert_document_ai_safe(req.nda_tier, context="call_analysis", document_id=req.call_session_id)
 
-        # 2. Fail-closed SERUM propose-only policy enforcement BEFORE Deepgram or any LLM!
-        policy = req.serum_policy or self.serum_client.get_policy(req.org_id, req.serum_environment)
+        # 2. Fail-closed authoritative SERUM propose_only policy enforcement BEFORE Deepgram or any LLM!
+        policy = self.serum_client.get_policy(req.org_id, req.serum_environment)
         if policy is None:
             env = req.serum_environment or self.serum_client.default_environment
             raise SerumPolicyDeniedError(

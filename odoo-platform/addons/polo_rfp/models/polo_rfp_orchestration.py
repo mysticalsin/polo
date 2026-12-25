@@ -197,40 +197,64 @@ class PoloRfpOrchestration(models.Model):
             'status': 'pending',
         })
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_polo_rfp_orch_stuck
+                ON polo_rfp_orchestration (company_id, state, heartbeat_at)
+                WHERE active = TRUE AND state IN ('queued', 'running');
+            """
+        )
+
     @api.model
     def cron_reap_stuck_orchestrations(self, stale_minutes=30):
-        """5-minute reaper: fail queued/running runs stuck >30m; NEVER touch awaiting_approval or paused."""
+        """5-minute SQL-filtered reaper: fail queued/running runs stuck >30m; NEVER touch awaiting_approval or paused."""
+        from odoo.addons.polo_core.models.mixins import set_rls_company
+
         cutoff = fields.Datetime.now() - timedelta(minutes=stale_minutes)
-        candidates = self.sudo().search([
-            ('state', 'in', list(STUCK_REAPER_STATES)),
-            ('active', '=', True),
-        ])
+        now = fields.Datetime.now()
+        companies = self.env['res.company'].sudo().search([])
         reaped = 0
-        for run in candidates:
-            # Explicit defensive guard: NEVER reap awaiting_approval or paused runs.
-            if run.state in REAPER_PROTECTED_STATES:
-                continue
-            last_activity = run.heartbeat_at or run.started_at or run.write_date or run.create_date
-            if last_activity and last_activity <= cutoff:
-                run.write({
-                    'state': 'failed',
-                    'failed_phase': run.current_phase,
-                    'failure_reason': (
-                        f'Reaped by stuck-run monitor: no progress for over {stale_minutes} minutes.'
-                    ),
-                    'completed_at': fields.Datetime.now(),
-                })
-                self.env['polo.audit.log'].record(
-                    company_id=run.company_id.id,
-                    actor_user_id=None,
-                    actor_ref='system:rfp-reaper',
-                    action='rfp.orchestration_reaped',
-                    model_name='polo.rfp.orchestration',
-                    res_id=run.id,
-                    legacy_uuid=run.legacy_uuid,
-                    payload={'failed_phase': run.current_phase, 'stale_minutes': stale_minutes},
+        for company in companies:
+            with self.env.cr.savepoint():
+                set_rls_company(self.env, company.id)
+                self.env.cr.execute(
+                    """
+                    SELECT id
+                    FROM polo_rfp_orchestration
+                    WHERE company_id = %s
+                      AND active = TRUE
+                      AND state IN %s
+                      AND COALESCE(heartbeat_at, started_at, write_date, create_date) <= %s
+                    """,
+                    (company.id, tuple(STUCK_REAPER_STATES), cutoff),
                 )
-                reaped += 1
+                stuck_ids = [r[0] for r in self.env.cr.fetchall()]
+                if not stuck_ids:
+                    continue
+                for run in self.sudo().browse(stuck_ids):
+                    if run.state in REAPER_PROTECTED_STATES:
+                        continue
+                    run.write({
+                        'state': 'failed',
+                        'failed_phase': run.current_phase,
+                        'failure_reason': (
+                            f'Reaped by stuck-run monitor: no progress for over {stale_minutes} minutes.'
+                        ),
+                        'completed_at': now,
+                    })
+                    self.env['polo.audit.log'].record(
+                        company_id=run.company_id.id,
+                        actor_user_id=None,
+                        actor_ref='system:rfp-reaper',
+                        action='rfp.orchestration_reaped',
+                        model_name='polo.rfp.orchestration',
+                        res_id=run.id,
+                        legacy_uuid=run.legacy_uuid,
+                        payload={'failed_phase': run.current_phase, 'stale_minutes': stale_minutes},
+                    )
+                    reaped += 1
         return reaped
 
 

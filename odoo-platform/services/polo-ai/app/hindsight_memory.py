@@ -13,22 +13,28 @@ Enforces Polo PreSales security & governance invariants BEFORE any outbound HTTP
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any, Iterable
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
 from app.config import Settings, get_settings
 from app.security import (
+    NdaTier,
     SerumAgentPolicy,
     SerumPolicyClient,
     SerumPolicyDecision,
     SerumPolicyDeniedError,
+    TierCSovereigntyError,
+    coerce_nda_tier,
     is_document_ai_safe,
+    is_local_or_private_host,
     scan_pii_local,
     scrub_pii_before_llm,
+    validate_outbound_url,
 )
 
 logger = logging.getLogger(__name__)
@@ -171,33 +177,27 @@ def validate_memory_tags(tags: Iterable[str] | None) -> list[str] | None:
 
 
 def assert_memory_allowed(
-    nda_tier: str | None = "standard",
+    nda_tier: str | NdaTier | None = "standard",
     ai_opt_out: bool = False,
-) -> None:
-    """Fail-closed guard raising PermissionError (403) for NDA Tier-D or ai_opt_out=True."""
+) -> NdaTier:
+    """Fail-closed guard raising MemoryPolicyViolationError (403) for Tier-D, empty/unknown tier, or ai_opt_out."""
     if ai_opt_out is True:
         raise MemoryPolicyViolationError(
             "AI memory access forbidden: ai_opt_out is enabled for this record or tenant.",
             reason="ai_opt_out",
-            nda_tier=nda_tier,
+            nda_tier=nda_tier.value if isinstance(nda_tier, NdaTier) else nda_tier,
             ai_opt_out=True,
         )
 
-    if nda_tier is not None and nda_tier.strip() != "":
-        normalized = nda_tier.strip().lower()
-        if (
-            normalized in _TIER_D_EXACT_VALUES
-            or "tier_d" in normalized
-            or "tier-d" in normalized
-            or "no_ai" in normalized
-            or not is_document_ai_safe(nda_tier)
-        ):
-            raise MemoryPolicyViolationError(
-                f"AI memory access forbidden: nda_tier='{nda_tier}' blocks external AI/memory egress.",
-                reason="nda_tier_d",
-                nda_tier=nda_tier,
-                ai_opt_out=False,
-            )
+    tier = coerce_nda_tier(nda_tier)
+    if tier == NdaTier.TIER_D_NO_AI:
+        raise MemoryPolicyViolationError(
+            f"AI memory access forbidden: nda_tier='{nda_tier}' blocks AI/memory egress (fail-closed).",
+            reason="nda_tier_d",
+            nda_tier=nda_tier.value if isinstance(nda_tier, NdaTier) else nda_tier,
+            ai_opt_out=False,
+        )
+    return tier
 
 
 # ─── Hindsight REST v1 Client ───────────────────────────────────────────────
@@ -242,8 +242,18 @@ class HindsightMemoryClient:
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         allow_statuses: tuple[int, ...] = (200, 201, 202, 204),
+        nda_tier: NdaTier | None = None,
     ) -> httpx.Response:
         url = f"{self.base_url}{path}"
+        parsed = urlparse(url)
+        allow_http = is_local_or_private_host(parsed.hostname or "", self.settings.airgap_allowed_hosts)
+        validate_outbound_url(url, settings=self.settings, allow_http=allow_http, purpose="hindsight_memory")
+        if nda_tier == NdaTier.STRICT and not allow_http:
+            raise TierCSovereigntyError(
+                "hindsight",
+                context="hindsight_memory",
+                detail=f"Tier-C ('strict') memory requires local/private Hindsight host, got '{parsed.hostname or ''}'.",
+            )
         headers = self._build_headers()
         timeout = self.settings.hindsight_timeout_seconds
 
@@ -285,31 +295,15 @@ class HindsightMemoryClient:
         except ValueError:
             return {}
 
-    def _resolve_reflect_policy(
+    def _resolve_authoritative_reflect_policy(
         self,
         org_id: str,
-        serum_policy: SerumAgentPolicy | dict[str, Any] | None,
         serum_environment: str | None,
-        agent_id: str,
     ) -> SerumAgentPolicy | None:
-        if serum_policy is None:
-            if self._serum_client is not None:
-                return self._serum_client.get_policy(org_id, serum_environment)
+        """Resolve SERUM policy EXCLUSIVELY from authoritative SerumPolicyClient (never caller-supplied)."""
+        if self._serum_client is None:
             return None
-
-        if isinstance(serum_policy, dict):
-            payload = dict(serum_policy)
-            payload.setdefault("org_id", org_id)
-            if "allowed_agent_ids" not in payload:
-                payload["allowed_agent_ids"] = [agent_id]
-            return SerumAgentPolicy.model_validate(payload)
-
-        if isinstance(serum_policy, SerumAgentPolicy):
-            if "allowed_agent_ids" not in serum_policy.model_fields_set:
-                return serum_policy.model_copy(update={"allowed_agent_ids": [agent_id]})
-            return serum_policy
-
-        raise ValueError("Invalid serum_policy payload.")
+        return self._serum_client.get_policy(org_id, serum_environment)
 
     async def bootstrap_tenant_bank(
         self,
@@ -457,7 +451,7 @@ class HindsightMemoryClient:
         """Scrub PII and retain a scoped memory item in the tenant's Hindsight bank."""
         bank_id = build_tenant_bank_id(org_id)
         # Strict security guardrail BEFORE any network call (including polo-engine PII scan!)
-        assert_memory_allowed(nda_tier, ai_opt_out)
+        effective_tier = assert_memory_allowed(nda_tier, ai_opt_out)
 
         if not isinstance(content, str) or not content.strip():
             raise ValueError("Memory content must be a non-empty string.")
@@ -513,6 +507,7 @@ class HindsightMemoryClient:
             "POST",
             f"/v1/default/banks/{bank_id}/memories",
             json_body=payload,
+            nda_tier=effective_tier,
         )
         data = self._safe_json(resp)
         return {
@@ -540,7 +535,7 @@ class HindsightMemoryClient:
         """Recall strictly scoped memories from the tenant's Hindsight bank."""
         bank_id = build_tenant_bank_id(org_id)
         # Strict security guardrail BEFORE any network call!
-        assert_memory_allowed(nda_tier, ai_opt_out)
+        effective_tier = assert_memory_allowed(nda_tier, ai_opt_out)
 
         if not isinstance(query, str) or not query.strip():
             raise ValueError("Recall query must be a non-empty string.")
@@ -578,6 +573,7 @@ class HindsightMemoryClient:
             "POST",
             f"/v1/default/banks/{bank_id}/memories/recall",
             json_body=payload,
+            nda_tier=effective_tier,
         )
         data = self._safe_json(resp)
         return {
@@ -592,7 +588,6 @@ class HindsightMemoryClient:
         org_id: str,
         query: str,
         *,
-        serum_policy: SerumAgentPolicy | dict[str, Any] | None = None,
         approval_confirmed: bool = False,
         serum_environment: str | None = None,
         agent_id: str = MEMORY_REFLECT_AGENT_ID,
@@ -601,13 +596,13 @@ class HindsightMemoryClient:
         budget: str = "low",
         max_tokens: int = 4096,
         response_schema: dict[str, Any] | None = None,
-        nda_tier: str = "standard",
+        nda_tier: str | NdaTier = "standard",
         ai_opt_out: bool = False,
     ) -> dict[str, Any]:
-        """Run agentic Hindsight reflect guarded by NDA Tier-D, ai_opt_out & SERUM ADR-0003 fail-closed."""
+        """Run agentic Hindsight reflect guarded by NDA Tier-D, ai_opt_out & authoritative SERUM policy."""
         bank_id = build_tenant_bank_id(org_id)
         # 1. Fail-closed NDA Tier-D & ai_opt_out guard BEFORE SERUM/network
-        assert_memory_allowed(nda_tier, ai_opt_out)
+        effective_tier = assert_memory_allowed(nda_tier, ai_opt_out)
 
         if not isinstance(query, str) or not query.strip():
             raise ValueError("Reflect query must be a non-empty string.")
@@ -617,12 +612,12 @@ class HindsightMemoryClient:
             raise ValueError(f"Invalid budget {budget!r}; must be one of {sorted(_VALID_BUDGETS)}.")
         validated_tags = validate_memory_tags(tags)
 
-        # 2. Fail-closed SERUM ADR-0003 guard (denies 403 when missing, disabled, unapproved, or non-propose-only)
+        # 2. Fail-closed authoritative SERUM ADR-0003 guard (NEVER accepts caller-supplied serum_policy!)
         evaluator = self._serum_client or SerumPolicyClient(
             default_environment=self.settings.serum_config_environment
         )
         env = serum_environment or evaluator.default_environment
-        resolved_policy = self._resolve_reflect_policy(org_id, serum_policy, env, agent_id)
+        resolved_policy = self._resolve_authoritative_reflect_policy(org_id, env)
 
         if resolved_policy is None:
             raise SerumPolicyDeniedError(
@@ -630,8 +625,8 @@ class HindsightMemoryClient:
                     allowed=False,
                     status="not_configured",
                     reason=(
-                        "SERUM fail-closed block: no published SERUM Agents policy provided "
-                        "for Hindsight reflect."
+                        "SERUM fail-closed block: no published SERUM Agents policy configured "
+                        "in authoritative policy store for Hindsight reflect."
                     ),
                     org_id=org_id,
                     environment=env,
@@ -685,6 +680,7 @@ class HindsightMemoryClient:
                 "POST",
                 f"/v1/default/banks/{bank_id}/reflect",
                 json_body=payload,
+                nda_tier=effective_tier,
             )
             data = self._safe_json(resp)
             return {
@@ -708,7 +704,7 @@ class HindsightMemoryClient:
     ) -> dict[str, Any]:
         """Create a Hindsight mental model in the tenant's memory bank."""
         bank_id = build_tenant_bank_id(org_id)
-        assert_memory_allowed(nda_tier, ai_opt_out)
+        effective_tier = assert_memory_allowed(nda_tier, ai_opt_out)
         _validate_identifier(model_id, "model_id")
         if not name.strip() or not source_query.strip():
             raise ValueError("Mental model 'name' and 'source_query' must be non-empty.")
@@ -733,6 +729,7 @@ class HindsightMemoryClient:
             "POST",
             f"/v1/default/banks/{bank_id}/mental-models",
             json_body=payload,
+            nda_tier=effective_tier,
         )
         data = self._safe_json(resp)
         return {
@@ -752,7 +749,7 @@ class HindsightMemoryClient:
         """Fast key-value read of a pre-computed Hindsight mental model."""
         bank_id = build_tenant_bank_id(org_id)
         _validate_identifier(model_id, "model_id")
-        assert_memory_allowed(nda_tier, ai_opt_out)
+        effective_tier = assert_memory_allowed(nda_tier, ai_opt_out)
 
         if not self.enabled:
             return {
@@ -765,6 +762,7 @@ class HindsightMemoryClient:
         resp = await self._request(
             "GET",
             f"/v1/default/banks/{bank_id}/mental-models/{model_id}",
+            nda_tier=effective_tier,
         )
         data = self._safe_json(resp)
         return {
@@ -799,18 +797,26 @@ class HindsightMemoryClient:
         not_found_documents: list[str] = []
         bank_cleared = False
 
-        # Erase specific documents first (so combined doc + clear_bank calls execute cleanly)
-        for doc_id in validated_docs:
-            encoded_doc = quote(doc_id, safe=":-_.")
-            resp = await self._request(
-                "DELETE",
-                f"/v1/default/banks/{bank_id}/documents/{encoded_doc}",
-                allow_statuses=(200, 204, 404),
-            )
-            if resp.status_code == 404:
-                not_found_documents.append(doc_id)
-            else:
-                deleted_documents.append(doc_id)
+        # Erase specific documents concurrently with bounded semaphore (8 in-flight max)
+        if validated_docs:
+            sem = asyncio.Semaphore(8)
+
+            async def _delete_doc(doc_id: str) -> tuple[str, int]:
+                encoded_doc = quote(doc_id, safe=":-_.")
+                async with sem:
+                    resp = await self._request(
+                        "DELETE",
+                        f"/v1/default/banks/{bank_id}/documents/{encoded_doc}",
+                        allow_statuses=(200, 204, 404),
+                    )
+                return doc_id, resp.status_code
+
+            results = await asyncio.gather(*(_delete_doc(d) for d in validated_docs))
+            for doc_id, status_code in results:
+                if status_code == 404:
+                    not_found_documents.append(doc_id)
+                else:
+                    deleted_documents.append(doc_id)
 
         if clear_bank:
             resp = await self._request(

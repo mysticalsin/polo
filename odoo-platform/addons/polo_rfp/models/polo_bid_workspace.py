@@ -77,5 +77,15 @@ class CrmLeadRfpExt(models.Model):
 
     @api.depends('workspace_ids')
     def _compute_workspace_count(self):
+        counts = {}
+        real_ids = [r.id for r in self if r.id and not isinstance(r.id, models.NewId)]
+        if real_ids:
+            for lead, cnt in self.env['polo.bid.workspace']._read_group(
+                [('lead_id', 'in', real_ids)],
+                groupby=['lead_id'],
+                aggregates=['__count'],
+            ):
+                if lead:
+                    counts[lead.id] = int(cnt or 0)
         for rec in self:
-            rec.workspace_count = len(rec.workspace_ids)
+            rec.workspace_count = counts.get(rec.id, 0)

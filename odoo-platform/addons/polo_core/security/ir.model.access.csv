@@ -2,11 +2,12 @@ id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_polo_access_group_viewer,polo.access.group viewer,model_polo_access_group,polo_core.group_polo_viewer,1,0,0,0
 access_polo_access_group_admin,polo.access.group admin,model_polo_access_group,polo_core.group_polo_admin,1,1,1,1
 access_polo_rbac_permission_viewer,polo.rbac.permission viewer,model_polo_rbac_permission,polo_core.group_polo_viewer,1,0,0,0
-access_polo_rbac_permission_admin,polo.rbac.permission admin,model_polo_rbac_permission,polo_core.group_polo_admin,1,1,1,1
+access_polo_rbac_permission_admin,polo.rbac.permission tenant admin read-only,model_polo_rbac_permission,polo_core.group_polo_admin,1,0,0,0
+access_polo_rbac_permission_superadmin,polo.rbac.permission platform superadmin,model_polo_rbac_permission,polo_core.group_polo_platform_superadmin,1,1,1,1
 access_polo_rbac_role_viewer,polo.rbac.role viewer,model_polo_rbac_role,polo_core.group_polo_viewer,1,0,0,0
 access_polo_rbac_role_admin,polo.rbac.role admin,model_polo_rbac_role,polo_core.group_polo_admin,1,1,1,1
-access_polo_audit_log_manager,polo.audit.log manager,model_polo_audit_log,polo_core.group_polo_manager,1,0,1,0
-access_polo_audit_log_admin,polo.audit.log admin,model_polo_audit_log,polo_core.group_polo_admin,1,0,1,0
+access_polo_audit_log_manager,polo.audit.log manager read-only,model_polo_audit_log,polo_core.group_polo_manager,1,0,0,0
+access_polo_audit_log_admin,polo.audit.log admin read-only,model_polo_audit_log,polo_core.group_polo_admin,1,0,0,0
 access_polo_api_key_admin,polo.api.key admin,model_polo_api_key,polo_core.group_polo_admin,1,1,1,1
 access_polo_custom_field_viewer,polo.custom.field viewer,model_polo_custom_field,polo_core.group_polo_viewer,1,0,0,0
 access_polo_custom_field_admin,polo.custom.field admin,model_polo_custom_field,polo_core.group_polo_admin,1,1,1,1
@@ -60,3 +61,7 @@ access_polo_tag_viewer,polo.tag viewer,model_polo_tag,polo_core.group_polo_viewe
 access_polo_tag_user,polo.tag user,model_polo_tag,polo_core.group_polo_user,1,1,1,1
 access_polo_entity_tag_viewer,polo.entity.tag viewer,model_polo_entity_tag,polo_core.group_polo_viewer,1,0,0,0
 access_polo_entity_tag_user,polo.entity.tag user,model_polo_entity_tag,polo_core.group_polo_user,1,1,1,1
+access_polo_approval_request_user,polo.approval.request user,model_polo_approval_request,polo_core.group_polo_user,1,0,1,0
+access_polo_approval_request_manager,polo.approval.request manager,model_polo_approval_request,polo_core.group_polo_manager,1,1,1,0
+access_polo_approval_request_admin,polo.approval.request admin,model_polo_approval_request,polo_core.group_polo_admin,1,1,1,0
+access_polo_tenant_key_admin,polo.tenant.key admin,model_polo_tenant_key,polo_core.group_polo_admin,1,1,1,0

@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Calendar, CheckCircle2, Clock, Globe } from 'lucide-react';
+import { Building2, Calendar, CheckCircle2, Clock, Globe } from 'lucide-react';
 import { poloApi } from '../lib/api';
 import type { PublicBookingPageData } from '../lib/types';
 import { ErrorState, LoadingState } from '../components/StateViews';
 
 /**
  * Shell-less public booking page (`/book/:slug`) — rendered strictly outside <AppShell>
- * to eliminate legacy authenticated chrome leakage.
+ * to eliminate authenticated chrome leakage.
  */
 export const PublicBookingPage: React.FC = () => {
   const { slug = '' } = useParams<{ slug: string }>();
@@ -24,22 +24,29 @@ export const PublicBookingPage: React.FC = () => {
   );
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await poloApi.getPublicBookingPage(slug);
-      setPage(res);
-      setSelectedSlotId(res.availableSlots[0]?.id ?? '');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load booking page');
-    } finally {
-      setLoading(false);
-    }
-  }, [slug]);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await poloApi.getPublicBookingPage(slug, signal);
+        if (signal?.aborted) return;
+        setPage(res);
+        setSelectedSlotId(res.availableSlots[0]?.id ?? '');
+      } catch (err) {
+        if (signal?.aborted) return;
+        setError(err instanceof Error ? err.message : 'Unable to load booking page');
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [slug],
+  );
 
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -88,7 +95,7 @@ export const PublicBookingPage: React.FC = () => {
           </span>
         </div>
 
-        {loading && <LoadingState label="Loading availability..." rows={3} />}
+        {loading && <LoadingState label="Loading availability..." variant="cards" />}
         {!loading && error && <ErrorState message={error} onRetry={() => void load()} />}
 
         {!loading && page && confirmation && (
@@ -103,7 +110,7 @@ export const PublicBookingPage: React.FC = () => {
               {page.meetingTitle} with {page.hostName} is booked for{' '}
               <strong>{confirmation.slotLabel}</strong>.
             </p>
-            <div className="text-xs font-mono" style={{ color: 'var(--fg-tertiary)' }}>
+            <div className="text-xs font-mono tabular-nums" style={{ color: 'var(--fg-tertiary)' }}>
               Confirmation ID: {confirmation.bookingId} · Calendar invite (.ics) sent to {attendeeEmail}
             </div>
           </div>
@@ -111,17 +118,19 @@ export const PublicBookingPage: React.FC = () => {
 
         {!loading && page && !confirmation && (
           <form onSubmit={(e) => void handleSubmit(e)} className="polo-card p-6 space-y-6">
+            {/* No eyebrow/kicker above heading (craft-floor.md compliance); org lives in metadata row below */}
             <header className="space-y-2 border-b pb-4" style={{ borderColor: 'var(--border-default)' }}>
-              <div className="text-xs font-semibold uppercase tracking-wider polo-brand-text">
-                {page.organizationName}
-              </div>
               <h1 className="text-xl font-semibold">{page.meetingTitle}</h1>
               <div className="flex flex-wrap gap-4 text-xs" style={{ color: 'var(--fg-secondary)' }}>
+                <span className="inline-flex items-center gap-1 font-medium polo-brand-text">
+                  <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  {page.organizationName}
+                </span>
                 <span className="inline-flex items-center gap-1">
                   <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
                   {page.hostName} · {page.hostTitle}
                 </span>
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex items-center gap-1 tabular-nums">
                   <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                   {page.durationMinutes} min
                 </span>
@@ -133,7 +142,7 @@ export const PublicBookingPage: React.FC = () => {
             </header>
 
             <div className="space-y-2">
-              <span className="text-xs font-semibold block">1. Choose an Available Slot</span>
+              <span className="text-xs font-semibold block">Choose an Available Slot</span>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {page.availableSlots.map((slot) => {
                   const selected = selectedSlotId === slot.id;
@@ -143,14 +152,16 @@ export const PublicBookingPage: React.FC = () => {
                       type="button"
                       aria-pressed={selected}
                       onClick={() => setSelectedSlotId(slot.id)}
-                      className="p-3 rounded-lg border text-start text-xs transition-colors"
+                      className="polo-pressable p-3 rounded-lg border text-start text-xs"
                       style={{
-                        borderColor: selected ? 'var(--brand-primary)' : 'var(--border-default)',
+                        borderColor: selected ? 'var(--brand-fg)' : 'var(--border-default)',
                         backgroundColor: selected ? 'var(--brand-primary-tint)' : 'var(--surface-soft)',
                       }}
                     >
-                      <div className="font-semibold">{slot.dateLabel}</div>
-                      <div style={{ color: 'var(--fg-secondary)' }}>{slot.timeLabel}</div>
+                      <div className="font-semibold tabular-nums">{slot.dateLabel}</div>
+                      <div className="tabular-nums" style={{ color: 'var(--fg-secondary)' }}>
+                        {slot.timeLabel}
+                      </div>
                     </button>
                   );
                 })}
@@ -191,7 +202,7 @@ export const PublicBookingPage: React.FC = () => {
             </label>
 
             {submitError && (
-              <div role="alert" className="text-xs" style={{ color: 'var(--danger)' }}>
+              <div role="alert" className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
                 {submitError}
               </div>
             )}

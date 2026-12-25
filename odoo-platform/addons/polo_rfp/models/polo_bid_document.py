@@ -14,6 +14,17 @@ NDA_TIERS = [
 ]
 
 AI_ALLOWED_NDA_TIERS = frozenset({'public', 'standard', 'strict'})
+PUBLIC_CLOUD_AI_NDA_TIERS = frozenset({'public', 'standard'})
+IMMUTABLE_SOURCE_CHUNK_FIELDS = frozenset({
+    'company_id',
+    'bid_document_id',
+    'document_version_id',
+    'chunk_index',
+    'page_start',
+    'page_end',
+    'text',
+    'chunk_hash',
+})
 
 
 class PoloBidDocument(models.Model):
@@ -101,13 +112,23 @@ class PoloBidDocument(models.Model):
         self.ensure_one()
         return bool(self.nda_tier) and self.nda_tier in AI_ALLOWED_NDA_TIERS
 
-    def assert_ai_allowed(self):
-        """Fail-closed NDA Tier-D guard: raises AccessError on tier_d_no_ai or missing tier."""
+    def is_public_cloud_ai_allowed(self):
+        """Tier C ('strict') permits private/local LLM only; public cloud requires Tier A/B."""
+        self.ensure_one()
+        return bool(self.nda_tier) and self.nda_tier in PUBLIC_CLOUD_AI_NDA_TIERS
+
+    def assert_ai_allowed(self, require_public_cloud=False):
+        """Fail-closed NDA Tier-D (and Tier-C cloud) guard."""
         for doc in self:
             if not doc.is_ai_safe():
                 raise AccessError(
                     f"Confidentiality block (Fail-Closed NDA Tier-D): Document '{doc.title}' "
                     f"(nda_tier='{doc.nda_tier or 'UNSET'}') cannot be sent to AI/LLM processing."
+                )
+            if require_public_cloud and not doc.is_public_cloud_ai_allowed():
+                raise AccessError(
+                    f"Confidentiality block (Tier-C Strict NDA): Document '{doc.title}' "
+                    "requires private/local LLM only; public cloud egress is forbidden."
                 )
         return True
 
@@ -232,10 +253,33 @@ class PoloSourceChunk(models.Model):
         ),
     ]
 
+    def init(self):
+        super().init()
+        try:
+            with self.env.cr.savepoint():
+                self.env.cr.execute(
+                    'ALTER TABLE polo_source_chunk ALTER COLUMN text SET COMPRESSION lz4;'
+                )
+        except Exception:
+            pass
+
     @api.depends('text')
     def _compute_chunk_hash(self):
         for rec in self:
             rec.chunk_hash = hashlib.sha256((rec.text or '').encode('utf-8')).hexdigest()
+
+    def write(self, vals):
+        forbidden = IMMUTABLE_SOURCE_CHUNK_FIELDS.intersection(vals.keys())
+        if forbidden and not (self.env.su and self.env.context.get('polo_etl_mode')):
+            raise AccessError(
+                f'polo.source.chunk is immutable grounded evidence; cannot modify: {sorted(forbidden)}.'
+            )
+        return super().write(vals)
+
+    def unlink(self):
+        if not (self.env.su and self.env.context.get('polo_etl_mode')):
+            raise AccessError('polo.source.chunk is immutable grounded evidence and cannot be deleted.')
+        return super().unlink()
 
 
 class PoloDocumentExtraction(models.Model):

@@ -7,10 +7,14 @@ import httpx
 import pytest
 import respx
 
+from pydantic import ValidationError
+
 from app.config import Settings, is_valid_s2s_secret
 from app.extractor import ExtractedPage, chunk_pages_via_engine
 from app.llm_router import LlmRequest, LlmRouter
 from app.security import (
+    AutonomyMode,
+    NdaTier,
     NdaTierDViolationError,
     PiiGateUnavailableError,
     SerumAgentPolicy,
@@ -18,6 +22,7 @@ from app.security import (
     SsrfViolationError,
     assert_document_ai_safe,
     build_safe_prompt,
+    coerce_nda_tier,
     fetch_pinned_public_url,
     is_document_ai_safe,
     normalize_serum_autonomy,
@@ -32,13 +37,16 @@ from tests.conftest import TEST_S2S_SECRET
 
 def test_nda_tier_d_fail_closed_gate() -> None:
     assert is_document_ai_safe("standard") is True
+    assert is_document_ai_safe("public") is True
     assert is_document_ai_safe("tier_a_public") is True
     assert is_document_ai_safe("tier_b_confidential") is True
+    assert is_document_ai_safe("strict") is True
     assert is_document_ai_safe("tier_c_strict_nda") is True
-    assert is_document_ai_safe(None) is True
+    assert coerce_nda_tier("strict") == NdaTier.STRICT
 
-    # Explicitly blocked Tier-D variants & unrecognized tiers fail closed
-    for blocked in ("tier_d_no_ai", "TIER_D_NO_AI", "tier_d", "no_ai_restricted", "top_secret_unknown"):
+    # None, empty, whitespace, Tier-D variants & unrecognized tiers MUST ALL fail closed!
+    for blocked in (None, "", "   ", "tier_d_no_ai", "TIER_D_NO_AI", "tier_d", "no_ai_restricted", "top_secret_unknown"):
+        assert coerce_nda_tier(blocked) == NdaTier.TIER_D_NO_AI
         assert is_document_ai_safe(blocked) is False
         with pytest.raises(NdaTierDViolationError):
             assert_document_ai_safe(blocked, context="unit_test")
@@ -192,20 +200,32 @@ def test_serum_policy_enforces_adr_0003_ordered_chain() -> None:
     assert dec_no_approval.status == "denied"
     assert "Human approval confirmation" in dec_no_approval.reason
 
-    # 4. Forbidden autonomy labels -> denied (both regex denylist AND strict allowlist)
-    for bad_mode in ("autonomous", "write-capable", "unrestricted", "full-access"):
-        bad_policy = SerumAgentPolicy(
+    # 4. Forbidden autonomy labels are unrepresentable at Pydantic construction AND denied by evaluator
+    for bad_mode in ("autonomous", "write-capable", "unrestricted", "full-access", "auto_apply"):
+        with pytest.raises(ValidationError):
+            SerumAgentPolicy(
+                org_id="org-2",
+                enabled=True,
+                human_approval_required=True,
+                autonomy=bad_mode,  # type: ignore[arg-type]
+                allowed_agent_ids=["rfp-compliance-proposer"],
+            )
+        # Defense-in-depth: even bypassing Pydantic via model_construct is denied by closed allowlist
+        forged_policy = SerumAgentPolicy.model_construct(
             org_id="org-2",
+            environment="dev",
             enabled=True,
             human_approval_required=True,
             autonomy=bad_mode,
             allowed_agent_ids=["rfp-compliance-proposer"],
+            max_concurrent_runs=5,
+            version=1,
         )
         dec_bad = client.evaluate_agent_policy(
             org_id="org-2",
             agent_id="rfp-compliance-proposer",
             approval_confirmed=True,
-            policy=bad_policy,
+            policy=forged_policy,
         )
         assert dec_bad.allowed is False, f"expected {bad_mode} to be denied"
         assert dec_bad.status == "denied"
@@ -328,9 +348,9 @@ def test_config_env_var_alignment_polo_s2s_secret_and_polo_env(monkeypatch: pyte
 
 
 def test_serum_autonomy_normalizes_propose_only_underscore_and_hyphen() -> None:
-    assert normalize_serum_autonomy("propose_only") == "propose-only"
-    assert normalize_serum_autonomy("propose-only") == "propose-only"
-    assert normalize_serum_autonomy("  PROPOSE_ONLY  ") == "propose-only"
+    assert normalize_serum_autonomy("propose_only") == "propose_only"
+    assert normalize_serum_autonomy("propose-only") == "propose_only"
+    assert normalize_serum_autonomy("  PROPOSE_ONLY  ") == "propose_only"
 
     client = SerumPolicyClient(default_environment="dev")
     for accepted_autonomy in ("propose_only", "propose-only", "PROPOSE_ONLY", " propose-only "):
@@ -338,9 +358,10 @@ def test_serum_autonomy_normalizes_propose_only_underscore_and_hyphen() -> None:
             org_id="org-norm",
             enabled=True,
             human_approval_required=True,
-            autonomy=accepted_autonomy,
+            autonomy=accepted_autonomy,  # type: ignore[arg-type]
             allowed_agent_ids=["rfp-compliance-proposer", "call-intelligence-analyzer"],
         )
+        assert policy.autonomy == AutonomyMode.PROPOSE_ONLY
         dec = client.evaluate_agent_policy(
             org_id="org-norm",
             agent_id="rfp-compliance-proposer",
@@ -350,19 +371,30 @@ def test_serum_autonomy_normalizes_propose_only_underscore_and_hyphen() -> None:
         assert dec.allowed is True, f"autonomy={accepted_autonomy!r} should be allowed"
         assert dec.status == "allowed"
 
-    for denied_autonomy in ("write_only", "full_access", "autonomous_agent", "unrestricted_mode", ""):
-        policy = SerumAgentPolicy(
+    for denied_autonomy in ("write_only", "full_access", "autonomous_agent", "unrestricted_mode", "auto_apply", ""):
+        with pytest.raises(ValidationError):
+            SerumAgentPolicy(
+                org_id="org-norm",
+                enabled=True,
+                human_approval_required=True,
+                autonomy=denied_autonomy,  # type: ignore[arg-type]
+                allowed_agent_ids=["rfp-compliance-proposer"],
+            )
+        forged = SerumAgentPolicy.model_construct(
             org_id="org-norm",
+            environment="dev",
             enabled=True,
             human_approval_required=True,
             autonomy=denied_autonomy,
             allowed_agent_ids=["rfp-compliance-proposer"],
+            max_concurrent_runs=5,
+            version=1,
         )
         dec = client.evaluate_agent_policy(
             org_id="org-norm",
             agent_id="rfp-compliance-proposer",
             approval_confirmed=True,
-            policy=policy,
+            policy=forged,
         )
         assert dec.allowed is False, f"autonomy={denied_autonomy!r} must be denied"
         assert dec.status == "denied"

@@ -401,3 +401,51 @@ export interface PublicSignatureEnvelope {
   sha256Preview: string;
   clausesSummary: string[];
 }
+
+export type DeploymentMode = 'saas_pooled' | 'saas_silo' | 'onprem_airgapped';
+
+export interface SystemPosture {
+  deploymentMode: DeploymentMode;
+  rlsEnforced: boolean;
+  isolationTier: string;
+  externalEgressBlocked: boolean;
+  encryptionVersion: string;
+  tenantName?: string;
+  currentUserId?: number;
+  currentUserName?: string;
+}
+
+export type ApprovalActionType =
+  | 'gdpr.erasure'
+  | 'serum.publish_prod'
+  | 'api_key.mint'
+  | 'rbac.role_elevate'
+  | 'bid_score.override'
+  | 'rfp.gate2_approve'
+  | 'review_issue.waive_critical';
+
+export interface ApprovalRequestItem {
+  id: string;
+  actionType: ApprovalActionType | string;
+  status: 'pending' | 'approved' | 'rejected' | 'executed' | 'expired';
+  summary: string;
+  reason: string;
+  makerUserId: number;
+  makerName: string;
+  checkerUserId?: number;
+  checkerName?: string;
+  payloadSha256: string;
+  payloadPreview?: Record<string, unknown>;
+  createdAt: string;
+  expiresAt?: string;
+}
+
+export interface AuditChainVerificationResult {
+  valid: boolean;
+  checkedCount: number;
+  headHash: string;
+  verifiedAt: string;
+  brokenEntryUuid?: string;
+  detail?: string;
+}
+

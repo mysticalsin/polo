@@ -86,6 +86,24 @@ class PoloCsSubscription(models.Model):
                 (amount * MICROS_DIVISOR).to_integral_value(rounding=ROUND_HALF_UP)
             )
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_polo_cs_sub_co_status_renewal
+                ON polo_cs_subscription (company_id, status, renewal_date)
+                WHERE active = TRUE;
+            """
+        )
+
+    @api.constrains('partner_id')
+    def _check_partner_is_company(self):
+        for rec in self:
+            if rec.partner_id and not rec.partner_id.is_company:
+                raise ValidationError(
+                    'CS Subscriptions must reference a company account (is_company=True), not an individual contact.'
+                )
+
     @api.constrains('seats', 'start_date', 'renewal_date')
     def _check_subscription_values(self):
         for rec in self:
@@ -179,62 +197,87 @@ class PoloCsRenewal(models.Model):
 
     @api.model
     def cron_create_renewal_opportunities(self):
-        """Auto-create renewal records & linked crm.lead opportunities at 90/60/30 days pre-renewal."""
+        """Per-company RLS-safe batched renewal opportunity generation at 90/60/30 days pre-renewal."""
+        from odoo.addons.polo_core.models.mixins import set_rls_company
+
         today = fields.Date.context_today(self)
         horizon = today + timedelta(days=max(RENEWAL_TRIGGER_WINDOWS))
-        subscriptions = self.env['polo.cs.subscription'].sudo().search([
-            ('status', 'in', ['active', 'at_risk']),
-            ('renewal_date', '>=', today),
-            ('renewal_date', '<=', horizon),
-        ])
+        Lead = self.env['crm.lead'].sudo()
+        has_value_micros = 'value_micros' in Lead._fields
+        has_currency_id = 'currency_id' in Lead._fields
+        companies = self.env['res.company'].sudo().search([])
         created_count = 0
-        for sub in subscriptions:
-            days_until = (sub.renewal_date - today).days
-            trigger_window = 90
-            for window in sorted(RENEWAL_TRIGGER_WINDOWS):
-                if days_until <= window:
-                    trigger_window = window
-                    break
 
-            existing = self.sudo().search(
-                [
-                    ('company_id', '=', sub.company_id.id),
-                    ('subscription_id', '=', sub.id),
-                    ('renewal_date', '=', sub.renewal_date),
-                ],
-                limit=1,
-            )
-            if existing:
-                if trigger_window < (existing.days_out_trigger or 90):
-                    existing.write({'days_out_trigger': trigger_window})
-                continue
+        for company in companies:
+            with self.env.cr.savepoint():
+                set_rls_company(self.env, company.id)
+                subscriptions = self.env['polo.cs.subscription'].sudo().search([
+                    ('company_id', '=', company.id),
+                    ('status', 'in', ['active', 'at_risk']),
+                    ('renewal_date', '>=', today),
+                    ('renewal_date', '<=', horizon),
+                ])
+                if not subscriptions:
+                    continue
 
-            lead_vals = {
-                'name': f'Renewal: {sub.partner_id.name} — {sub.plan_name} ({sub.renewal_date})',
-                'type': 'opportunity',
-                'partner_id': sub.partner_id.id,
-                'company_id': sub.company_id.id,
-                'user_id': sub.owner_id.id if sub.owner_id else False,
-                'date_deadline': sub.renewal_date,
-                'expected_revenue': float(Decimal(sub.arr_micros or 0) / MICROS_DIVISOR),
-            }
-            if 'value_micros' in self.env['crm.lead']._fields:
-                lead_vals['value_micros'] = sub.arr_micros
+                existing_renewals = self.sudo().search([
+                    ('company_id', '=', company.id),
+                    ('subscription_id', 'in', subscriptions.ids),
+                ])
+                existing_map = {
+                    (r.subscription_id.id, r.renewal_date): r for r in existing_renewals
+                }
 
-            lead = self.env['crm.lead'].sudo().with_company(sub.company_id).create(lead_vals)
-            self.sudo().create({
-                'company_id': sub.company_id.id,
-                'subscription_id': sub.id,
-                'partner_id': sub.partner_id.id,
-                'lead_id': lead.id,
-                'renewal_date': sub.renewal_date,
-                'arr_micros': sub.arr_micros,
-                'currency_id': sub.currency_id.id,
-                'days_out_trigger': trigger_window,
-                'status': 'at_risk' if sub.status == 'at_risk' else 'upcoming',
-                'owner_id': sub.owner_id.id if sub.owner_id else False,
-            })
-            created_count += 1
+                pending_subs = []
+                lead_vals_list = []
+                for sub in subscriptions:
+                    days_until = (sub.renewal_date - today).days
+                    trigger_window = 90
+                    for window in sorted(RENEWAL_TRIGGER_WINDOWS):
+                        if days_until <= window:
+                            trigger_window = window
+                            break
+
+                    existing = existing_map.get((sub.id, sub.renewal_date))
+                    if existing:
+                        if trigger_window < (existing.days_out_trigger or 90):
+                            existing.write({'days_out_trigger': trigger_window})
+                        continue
+
+                    lead_vals = {
+                        'name': f'Renewal: {sub.partner_id.name} — {sub.plan_name} ({sub.renewal_date})',
+                        'type': 'opportunity',
+                        'partner_id': sub.partner_id.id,
+                        'company_id': company.id,
+                        'user_id': sub.owner_id.id if sub.owner_id else False,
+                        'date_deadline': sub.renewal_date,
+                        'expected_revenue': float(Decimal(sub.arr_micros or 0) / MICROS_DIVISOR),
+                    }
+                    if has_value_micros:
+                        lead_vals['value_micros'] = sub.arr_micros
+                    if has_currency_id and sub.currency_id:
+                        lead_vals['currency_id'] = sub.currency_id.id
+                    pending_subs.append((sub, trigger_window))
+                    lead_vals_list.append(lead_vals)
+
+                if lead_vals_list:
+                    leads = Lead.with_company(company).create(lead_vals_list)
+                    renewal_vals_list = []
+                    for (sub, trigger_window), lead in zip(pending_subs, leads):
+                        renewal_vals_list.append({
+                            'company_id': company.id,
+                            'subscription_id': sub.id,
+                            'partner_id': sub.partner_id.id,
+                            'lead_id': lead.id,
+                            'renewal_date': sub.renewal_date,
+                            'arr_micros': sub.arr_micros,
+                            'currency_id': sub.currency_id.id,
+                            'days_out_trigger': trigger_window,
+                            'status': 'at_risk' if sub.status == 'at_risk' else 'upcoming',
+                            'owner_id': sub.owner_id.id if sub.owner_id else False,
+                        })
+                    self.sudo().create(renewal_vals_list)
+                    created_count += len(renewal_vals_list)
         return created_count
 
 
@@ -318,52 +361,79 @@ class PoloCsExpansion(models.Model):
 
     @api.model
     def cron_weekly_expansion_scan(self):
-        """Scan healthy, active accounts with promoter NPS or >= 10 seats for expansion candidates."""
-        active_subs = self.env['polo.cs.subscription'].sudo().search([
-            ('status', '=', 'active'),
-        ])
+        """Per-company RLS-safe batched expansion scan for healthy accounts."""
+        from odoo.addons.polo_core.models.mixins import set_rls_company
+
+        companies = self.env['res.company'].sudo().search([])
         created = 0
-        for sub in active_subs:
-            latest_health = self.env['polo.cs.health.score'].sudo().search(
-                [
-                    ('company_id', '=', sub.company_id.id),
-                    ('partner_id', '=', sub.partner_id.id),
-                ],
-                order='computed_at desc, id desc',
-                limit=1,
-            )
-            if not latest_health or latest_health.score < 80:
-                continue
-
-            promoter_exists = bool(
-                self.env['polo.cs.nps.response'].sudo().search_count([
-                    ('company_id', '=', sub.company_id.id),
-                    ('partner_id', '=', sub.partner_id.id),
-                    ('category', '=', 'promoter'),
+        for company in companies:
+            with self.env.cr.savepoint():
+                set_rls_company(self.env, company.id)
+                active_subs = self.env['polo.cs.subscription'].sudo().search([
+                    ('company_id', '=', company.id),
+                    ('status', '=', 'active'),
                 ])
-            )
-            if not promoter_exists and sub.seats < 10:
-                continue
+                if not active_subs:
+                    continue
+                partner_ids = list({s.partner_id.id for s in active_subs if s.partner_id})
+                if not partner_ids:
+                    continue
 
-            signal_type = 'feature_upsell' if promoter_exists else 'seat_expansion'
-            already_open = self.sudo().search_count([
-                ('company_id', '=', sub.company_id.id),
-                ('partner_id', '=', sub.partner_id.id),
-                ('signal_type', '=', signal_type),
-                ('status', 'in', ['identified', 'engaged', 'proposed']),
-            ])
-            if already_open:
-                continue
+                # Bulk prefetch latest health score per partner
+                self.env.cr.execute(
+                    """
+                    SELECT DISTINCT ON (partner_id) partner_id, score
+                    FROM polo_cs_health_score
+                    WHERE company_id = %s AND partner_id = ANY(%s)
+                    ORDER BY partner_id, computed_at DESC, id DESC
+                    """,
+                    (company.id, partner_ids),
+                )
+                health_map = {r[0]: int(r[1] or 0) for r in self.env.cr.fetchall()}
 
-            est_micros = int(Decimal(sub.arr_micros or 0) * Decimal('0.20'))
-            self.sudo().create({
-                'company_id': sub.company_id.id,
-                'partner_id': sub.partner_id.id,
-                'signal_type': signal_type,
-                'estimated_arr_micros': est_micros,
-                'currency_id': sub.currency_id.id,
-                'status': 'identified',
-                'notes': f'Auto-identified by weekly expansion scan (health={latest_health.score}, seats={sub.seats}).',
-            })
-            created += 1
+                # Bulk prefetch promoter NPS partners
+                self.env.cr.execute(
+                    """
+                    SELECT DISTINCT partner_id
+                    FROM polo_cs_nps_response
+                    WHERE company_id = %s AND partner_id = ANY(%s) AND category = 'promoter'
+                    """,
+                    (company.id, partner_ids),
+                )
+                promoter_partners = {r[0] for r in self.env.cr.fetchall()}
+
+                # Bulk prefetch existing open expansions
+                open_exp = self.sudo().search([
+                    ('company_id', '=', company.id),
+                    ('partner_id', 'in', partner_ids),
+                    ('status', 'in', ['identified', 'engaged', 'proposed']),
+                ])
+                existing_open = {(e.partner_id.id, e.signal_type) for e in open_exp}
+
+                to_create = []
+                for sub in active_subs:
+                    pid = sub.partner_id.id
+                    health_score = health_map.get(pid)
+                    if health_score is None or health_score < 80:
+                        continue
+                    promoter_exists = pid in promoter_partners
+                    if not promoter_exists and sub.seats < 10:
+                        continue
+                    signal_type = 'feature_upsell' if promoter_exists else 'seat_expansion'
+                    if (pid, signal_type) in existing_open:
+                        continue
+                    existing_open.add((pid, signal_type))
+                    est_micros = int(Decimal(sub.arr_micros or 0) * Decimal('0.20'))
+                    to_create.append({
+                        'company_id': company.id,
+                        'partner_id': pid,
+                        'signal_type': signal_type,
+                        'estimated_arr_micros': est_micros,
+                        'currency_id': sub.currency_id.id,
+                        'status': 'identified',
+                        'notes': f'Auto-identified by weekly expansion scan (health={health_score}, seats={sub.seats}).',
+                    })
+                if to_create:
+                    self.sudo().create(to_create)
+                    created += len(to_create)
         return created

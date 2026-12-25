@@ -43,10 +43,10 @@ use polo_engine::chunker::{
 use polo_engine::crdt::{merge_and_compact, merge_and_compact_encrypted};
 use polo_engine::crypto::{
     constant_time_eq, is_encrypted, CryptoError, MasterKey, PiiFieldType, S2sAuthError, S2sSecret,
-    S2sSecretError,
+    S2sSecretError, TenantDek,
 };
 use polo_engine::evidence::{
-    claim_value_hash, normalize_claim, score_evidence, Observation, Scored,
+    claim_value_hash, normalize_claim, score_evidence, score_evidence_deduped, Observation, Scored,
 };
 use polo_engine::metrics::EngineMetrics;
 
@@ -144,6 +144,8 @@ impl ApiError {
     fn from_crypto(err: CryptoError) -> Self {
         let status = match err {
             CryptoError::EmptyOrgId
+            | CryptoError::InvalidKeyId
+            | CryptoError::InvalidAadComponent
             | CryptoError::MalformedEnvelope(_)
             | CryptoError::BinaryPayloadTooShort => StatusCode::BAD_REQUEST,
             CryptoError::DecryptionFailed | CryptoError::InvalidUtf8 => {
@@ -347,6 +349,8 @@ async fn s2s_auth_middleware(
 struct ScoreRequest {
     #[serde(alias = "evidence")]
     observations: Vec<Observation>,
+    #[serde(default = "default_true")]
+    dedupe: bool,
 }
 
 async fn handle_evidence_score(
@@ -358,7 +362,12 @@ async fn handle_evidence_score(
         .metrics
         .evidence_scored_total
         .fetch_add(1, Ordering::Relaxed);
-    Json(score_evidence(&req.observations))
+    let scored = if req.dedupe {
+        score_evidence_deduped(&req.observations)
+    } else {
+        score_evidence(&req.observations)
+    };
+    Json(scored)
 }
 
 #[derive(Deserialize)]
@@ -372,6 +381,8 @@ struct ScoreBatchItem {
 #[derive(Deserialize)]
 struct ScoreBatchRequest {
     items: Vec<ScoreBatchItem>,
+    #[serde(default = "default_true")]
+    dedupe: bool,
 }
 
 #[derive(Serialize)]
@@ -399,12 +410,17 @@ async fn handle_evidence_score_batch(
         .evidence_scored_total
         .fetch_add(count as u64, Ordering::Relaxed);
 
+    let dedupe = req.dedupe;
     let results = req
         .items
         .into_iter()
         .map(|item| ScoreBatchResultItem {
             id: item.id,
-            scored: score_evidence(&item.observations),
+            scored: if dedupe {
+                score_evidence_deduped(&item.observations)
+            } else {
+                score_evidence(&item.observations)
+            },
         })
         .collect();
 
@@ -437,6 +453,42 @@ async fn handle_evidence_normalize(
         normalized,
         value_hash,
     })
+}
+
+#[derive(Deserialize)]
+struct NormalizeBatchRequest {
+    claims: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct NormalizeBatchResponse {
+    count: usize,
+    results: Vec<NormalizeResponse>,
+}
+
+async fn handle_evidence_normalize_batch(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<NormalizeBatchRequest>,
+) -> Json<NormalizeBatchResponse> {
+    state.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    let count = req.claims.len();
+    state
+        .metrics
+        .claims_normalized_total
+        .fetch_add(count as u64, Ordering::Relaxed);
+    let results = req
+        .claims
+        .into_iter()
+        .map(|claim| {
+            let normalized = normalize_claim(&claim);
+            let value_hash = claim_value_hash(&claim);
+            NormalizeResponse {
+                normalized,
+                value_hash,
+            }
+        })
+        .collect();
+    Json(NormalizeBatchResponse { count, results })
 }
 
 // ─── Crypto Endpoints ───────────────────────────────────────────────────────
@@ -545,6 +597,169 @@ async fn handle_crypto_email_hash(
         .crypto_email_hash_total
         .fetch_add(1, Ordering::Relaxed);
     Ok(Json(EmailHashResponse { hash }))
+}
+
+#[derive(Deserialize)]
+struct WrapDekRequest {
+    tenant_id: String,
+    kid: String,
+    #[serde(default)]
+    dek_b64: Option<String>,
+}
+
+#[derive(Serialize)]
+struct WrapDekResponse {
+    wrapped_dek: String,
+    kid: String,
+    key_fingerprint: String,
+}
+
+async fn handle_crypto_wrap_dek(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<WrapDekRequest>,
+) -> Result<Json<WrapDekResponse>, ApiError> {
+    state.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    let key = state.require_key()?;
+    let dek = match req.dek_b64.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            TenantDek::from_b64url(raw).map_err(ApiError::from_crypto)?
+        }
+        _ => TenantDek::generate(),
+    };
+    let wrapped_dek = key
+        .wrap_dek(&dek, &req.tenant_id, &req.kid)
+        .map_err(ApiError::from_crypto)?;
+    let key_fingerprint = dek.fingerprint();
+    state
+        .metrics
+        .crypto_encrypt_total
+        .fetch_add(1, Ordering::Relaxed);
+    Ok(Json(WrapDekResponse {
+        wrapped_dek,
+        kid: req.kid,
+        key_fingerprint,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UnwrapDekRequest {
+    wrapped_dek: String,
+    tenant_id: String,
+}
+
+#[derive(Serialize)]
+struct UnwrapDekResponse {
+    dek_b64: String,
+    kid: String,
+    key_fingerprint: String,
+}
+
+async fn handle_crypto_unwrap_dek(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UnwrapDekRequest>,
+) -> Result<Json<UnwrapDekResponse>, ApiError> {
+    state.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    let key = state.require_key()?;
+    let (dek, kid) = key
+        .unwrap_dek(&req.wrapped_dek, &req.tenant_id)
+        .map_err(ApiError::from_crypto)?;
+    let key_fingerprint = dek.fingerprint();
+    let dek_b64 = dek.to_b64url();
+    state
+        .metrics
+        .crypto_decrypt_total
+        .fetch_add(1, Ordering::Relaxed);
+    Ok(Json(UnwrapDekResponse {
+        dek_b64,
+        kid,
+        key_fingerprint,
+    }))
+}
+
+#[derive(Deserialize)]
+struct EncryptWithDekRequest {
+    plaintext: String,
+    tenant_id: String,
+    model: String,
+    field: String,
+    wrapped_dek: String,
+}
+
+#[derive(Serialize)]
+struct EncryptWithDekResponse {
+    ciphertext: String,
+    kid: String,
+    blind_index: String,
+}
+
+async fn handle_crypto_encrypt_with_dek(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<EncryptWithDekRequest>,
+) -> Result<Json<EncryptWithDekResponse>, ApiError> {
+    state.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    let key = state.require_key()?;
+    let (dek, kid) = key
+        .unwrap_dek(&req.wrapped_dek, &req.tenant_id)
+        .map_err(ApiError::from_crypto)?;
+    let ciphertext = dek
+        .encrypt_v2(&req.plaintext, &req.tenant_id, &req.model, &req.field, &kid)
+        .map_err(ApiError::from_crypto)?;
+    let blind_index = dek
+        .hmac_blind_index_v2(&req.plaintext, &req.tenant_id)
+        .map_err(ApiError::from_crypto)?;
+    state
+        .metrics
+        .crypto_encrypt_total
+        .fetch_add(1, Ordering::Relaxed);
+    Ok(Json(EncryptWithDekResponse {
+        ciphertext,
+        kid,
+        blind_index,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DecryptWithDekRequest {
+    ciphertext: String,
+    tenant_id: String,
+    model: String,
+    field: String,
+    wrapped_dek: String,
+}
+
+#[derive(Serialize)]
+struct DecryptWithDekResponse {
+    plaintext: String,
+    kid: String,
+}
+
+async fn handle_crypto_decrypt_with_dek(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<DecryptWithDekRequest>,
+) -> Result<Json<DecryptWithDekResponse>, ApiError> {
+    state.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    let key = state.require_key()?;
+    let (dek, expected_kid) = key
+        .unwrap_dek(&req.wrapped_dek, &req.tenant_id)
+        .map_err(ApiError::from_crypto)?;
+    let (plaintext, actual_kid) = dek
+        .decrypt_v2(&req.ciphertext, &req.tenant_id, &req.model, &req.field)
+        .map_err(ApiError::from_crypto)?;
+    if actual_kid != expected_kid {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "crypto_error",
+            "envelope kid does not match wrapped DEK kid",
+        ));
+    }
+    state
+        .metrics
+        .crypto_decrypt_total
+        .fetch_add(1, Ordering::Relaxed);
+    Ok(Json(DecryptWithDekResponse {
+        plaintext,
+        kid: actual_kid,
+    }))
 }
 
 // ─── CRDT Endpoint ──────────────────────────────────────────────────────────
@@ -711,9 +926,23 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/evidence/score", post(handle_evidence_score))
         .route("/v1/evidence/score-batch", post(handle_evidence_score_batch))
         .route("/v1/evidence/normalize", post(handle_evidence_normalize))
+        .route(
+            "/v1/evidence/normalize-batch",
+            post(handle_evidence_normalize_batch),
+        )
         .route("/v1/crypto/encrypt", post(handle_crypto_encrypt))
         .route("/v1/crypto/decrypt", post(handle_crypto_decrypt))
         .route("/v1/crypto/email-hash", post(handle_crypto_email_hash))
+        .route("/v1/crypto/wrap-dek", post(handle_crypto_wrap_dek))
+        .route("/v1/crypto/unwrap-dek", post(handle_crypto_unwrap_dek))
+        .route(
+            "/v1/crypto/encrypt-with-dek",
+            post(handle_crypto_encrypt_with_dek),
+        )
+        .route(
+            "/v1/crypto/decrypt-with-dek",
+            post(handle_crypto_decrypt_with_dek),
+        )
         .route("/v1/crdt/compact", post(handle_crdt_compact))
         .route("/v1/chunker/split", post(handle_chunker_split))
         .route("/v1/pii/scan", post(handle_pii_scan))
@@ -731,6 +960,41 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Built-in TCP/HTTP liveness probe (`polo-engine --healthcheck`) so distroless
+/// non-root containers need zero `curl`/`sh` binaries.
+fn run_healthcheck_cli() -> i32 {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let port: u16 = std::env::var("POLO_ENGINE_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8090);
+    let addr: SocketAddr = format!("127.0.0.1:{port}")
+        .parse()
+        .expect("valid loopback addr");
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        return 1;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let req = format!("GET /livez HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return 1;
+    }
+    let mut buf = [0u8; 64];
+    let Ok(n) = stream.read(&mut buf) else {
+        return 1;
+    };
+    let head = String::from_utf8_lossy(&buf[..n]);
+    if head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200") {
+        0
+    } else {
+        1
+    }
 }
 
 fn load_startup_master_key() -> Result<Option<MasterKey>, CryptoError> {
@@ -789,6 +1053,10 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() {
+    if std::env::args().any(|arg| arg == "--healthcheck") {
+        std::process::exit(run_healthcheck_cli());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -1529,5 +1797,146 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(err_body["error"], "chunker_error");
+    }
+
+    #[tokio::test]
+    async fn byok_v2_dek_wrap_encrypt_decrypt_and_aad_isolation_http() {
+        let app = test_app();
+
+        // 1. Wrap a freshly generated DEK for Tenant A
+        let (status, wrapped) = signed_json_post(
+            &app,
+            "/v1/crypto/wrap-dek",
+            json!({ "tenant_id": "bank-tenant-alpha", "kid": "dek-2026-v1" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let wrapped_dek = wrapped["wrapped_dek"].as_str().unwrap().to_string();
+        assert!(wrapped_dek.starts_with("enc:dek:v2:dek-2026-v1:"));
+
+        // 2. Unwrap succeeds for Tenant A, fails 422 for Tenant B
+        let (status, unwrapped) = signed_json_post(
+            &app,
+            "/v1/crypto/unwrap-dek",
+            json!({ "wrapped_dek": wrapped_dek, "tenant_id": "bank-tenant-alpha" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(unwrapped["kid"], "dek-2026-v1");
+        assert_eq!(unwrapped["key_fingerprint"], wrapped["key_fingerprint"]);
+
+        let (status, _) = signed_json_post(
+            &app,
+            "/v1/crypto/unwrap-dek",
+            json!({ "wrapped_dek": wrapped_dek, "tenant_id": "bank-tenant-beta" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 3. Encrypt PII field with AAD binding (tenant + model + field + kid)
+        let (status, enc) = signed_json_post(
+            &app,
+            "/v1/crypto/encrypt-with-dek",
+            json!({
+                "plaintext": "ciso@ubs-demo.ch",
+                "tenant_id": "bank-tenant-alpha",
+                "model": "polo.booking",
+                "field": "attendee_email_enc",
+                "wrapped_dek": wrapped_dek
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let ct = enc["ciphertext"].as_str().unwrap().to_string();
+        assert!(ct.starts_with("enc:v2:dek-2026-v1:"));
+        assert_eq!(enc["blind_index"].as_str().unwrap().len(), 64);
+
+        // 4. Decrypt succeeds with exact AAD
+        let (status, dec) = signed_json_post(
+            &app,
+            "/v1/crypto/decrypt-with-dek",
+            json!({
+                "ciphertext": ct,
+                "tenant_id": "bank-tenant-alpha",
+                "model": "polo.booking",
+                "field": "attendee_email_enc",
+                "wrapped_dek": wrapped_dek
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(dec["plaintext"], "ciso@ubs-demo.ch");
+
+        // 5. Field swap attack (different field AAD) fails 422
+        let (status, _) = signed_json_post(
+            &app,
+            "/v1/crypto/decrypt-with-dek",
+            json!({
+                "ciphertext": ct,
+                "tenant_id": "bank-tenant-alpha",
+                "model": "polo.booking",
+                "field": "attendee_phone_enc",
+                "wrapped_dek": wrapped_dek
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 6. Plaintext passthrough attack fails 400
+        let (status, _) = signed_json_post(
+            &app,
+            "/v1/crypto/decrypt-with-dek",
+            json!({
+                "ciphertext": "plaintext@not-encrypted.ch",
+                "tenant_id": "bank-tenant-alpha",
+                "model": "polo.booking",
+                "field": "attendee_email_enc",
+                "wrapped_dek": wrapped_dek
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn evidence_normalize_batch_and_smuggled_confidence_rejected_http() {
+        let app = test_app();
+
+        // Batch claim normalization
+        let (status, batch) = signed_json_post(
+            &app,
+            "/v1/evidence/normalize-batch",
+            json!({ "claims": ["We host in EU/EEA!", "WE HOST IN EU EEA"] }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(batch["count"], 2);
+        assert_eq!(
+            batch["results"][0]["value_hash"],
+            batch["results"][1]["value_hash"]
+        );
+
+        // Smuggled confidence field rejected with 422 by serde(deny_unknown_fields)
+        let uri = "/v1/evidence/score";
+        let raw_body = json!({
+            "observations": [{
+                "kind": "similar-requirement-only",
+                "detail": "fake high confidence",
+                "confidence": 0.99
+            }]
+        })
+        .to_string();
+        let ts = unix_now_secs();
+        let sig = test_s2s_secret().sign_request(ts, "POST", uri, raw_body.as_bytes());
+        let req = HttpRequest::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("X-Polo-S2S-Timestamp", ts.to_string())
+            .header("X-Polo-S2S-Signature", sig)
+            .body(Body::from(raw_body))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 }

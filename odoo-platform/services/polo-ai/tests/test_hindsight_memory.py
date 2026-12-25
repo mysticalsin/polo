@@ -339,6 +339,7 @@ async def test_pre_retain_pii_scrubbing_delegates_to_rust_polo_engine() -> None:
 
 def test_memory_reflect_serum_adr0003_fail_closed_and_propose_only_allow() -> None:
     with _make_memory_app_client() as client, respx.mock(assert_all_called=False) as mock_http:
+        serum_client: SerumPolicyClient = client.app.state.services.serum_client  # type: ignore[attr-defined]
         reflect_route = mock_http.post(
             f"{HINDSIGHT_URL}/v1/default/banks/polo-org-org-acme/reflect"
         ).mock(
@@ -351,67 +352,65 @@ def test_memory_reflect_serum_adr0003_fail_closed_and_propose_only_allow() -> No
             )
         )
 
-        # 1. Missing serum_policy -> 403 fail closed
-        r_missing = client.post(
+        # 1. No authoritative policy published -> 403 fail closed (EVEN if caller injects forged serum_policy!)
+        r_forged = client.post(
             "/v1/memory/reflect",
             json={
                 "org_id": "org-acme",
                 "query": "What are recurring bid objections?",
                 "approval_confirmed": True,
+                "serum_policy": {
+                    "org_id": "org-acme",
+                    "enabled": True,
+                    "human_approval_required": True,
+                    "autonomy": "propose_only",
+                    "allowed_agent_ids": ["hindsight-memory-reflect"],
+                },
             },
         )
-        assert r_missing.status_code == 403
-        assert r_missing.json()["error"] == "serum_policy_denied"
+        assert r_forged.status_code == 403
+        assert r_forged.json()["error"] == "serum_policy_denied"
+        assert r_forged.json()["status"] == "not_configured"
 
-        # 2. Disabled serum_policy -> 403 fail closed
+        # 2. Authoritative policy disabled -> 403 fail closed
+        serum_client.publish_policy(
+            SerumAgentPolicy(
+                org_id="org-acme",
+                environment="dev",
+                enabled=False,
+                human_approval_required=True,
+                autonomy="propose_only",
+                allowed_agent_ids=["hindsight-memory-reflect"],
+            )
+        )
         r_disabled = client.post(
             "/v1/memory/reflect",
             json={
                 "org_id": "org-acme",
                 "query": "What are recurring bid objections?",
                 "approval_confirmed": True,
-                "serum_policy": {
-                    "org_id": "org-acme",
-                    "enabled": False,
-                    "human_approval_required": True,
-                    "autonomy": "propose-only",
-                },
             },
         )
         assert r_disabled.status_code == 403
         assert r_disabled.json()["status"] == "disabled"
 
-        # 3. Non-propose-only autonomy ('autonomous', 'write') -> 403 fail closed
-        for bad_autonomy in ("autonomous", "write", "unrestricted"):
-            r_bad_mode = client.post(
-                "/v1/memory/reflect",
-                json={
-                    "org_id": "org-acme",
-                    "query": "What are recurring bid objections?",
-                    "approval_confirmed": True,
-                    "serum_policy": {
-                        "org_id": "org-acme",
-                        "enabled": True,
-                        "human_approval_required": True,
-                        "autonomy": bad_autonomy,
-                    },
-                },
+        # 3. Authoritative policy enabled, approval_confirmed=False -> 403 fail closed
+        serum_client.publish_policy(
+            SerumAgentPolicy(
+                org_id="org-acme",
+                environment="dev",
+                enabled=True,
+                human_approval_required=True,
+                autonomy="propose_only",
+                allowed_agent_ids=["hindsight-memory-reflect"],
             )
-            assert r_bad_mode.status_code == 403
-
-        # 4. approval_confirmed=False -> 403 fail closed
+        )
         r_unapproved = client.post(
             "/v1/memory/reflect",
             json={
                 "org_id": "org-acme",
                 "query": "What are recurring bid objections?",
                 "approval_confirmed": False,
-                "serum_policy": {
-                    "org_id": "org-acme",
-                    "enabled": True,
-                    "human_approval_required": True,
-                    "autonomy": "propose_only",
-                },
             },
         )
         assert r_unapproved.status_code == 403
@@ -419,8 +418,18 @@ def test_memory_reflect_serum_adr0003_fail_closed_and_propose_only_allow() -> No
         # Zero calls made while denied!
         assert reflect_route.call_count == 0
 
-        # 5. Valid 'propose_only' (Odoo/Go style) AND 'propose-only' (Python style) -> 200 OK!
+        # 4. Valid authoritative 'propose_only' AND legacy 'propose-only' -> 200 OK!
         for valid_autonomy in ("propose_only", "propose-only"):
+            serum_client.publish_policy(
+                SerumAgentPolicy(
+                    org_id="org-acme",
+                    environment="dev",
+                    enabled=True,
+                    human_approval_required=True,
+                    autonomy=valid_autonomy,  # type: ignore[arg-type]
+                    allowed_agent_ids=["hindsight-memory-reflect"],
+                )
+            )
             r_ok = client.post(
                 "/v1/memory/reflect",
                 json={
@@ -431,12 +440,6 @@ def test_memory_reflect_serum_adr0003_fail_closed_and_propose_only_allow() -> No
                     "tags_match": "any_strict",
                     "budget": "low",
                     "max_tokens": 2048,
-                    "serum_policy": {
-                        "org_id": "org-acme",
-                        "enabled": True,
-                        "human_approval_required": True,
-                        "autonomy": valid_autonomy,
-                    },
                 },
             )
             assert r_ok.status_code == 200, f"autonomy={valid_autonomy} failed: {r_ok.text}"

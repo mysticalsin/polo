@@ -125,12 +125,14 @@ var LegacyRoleAliasMap = map[string]string{
 	"manager":             "Manager",
 	"executive":           "Executive",
 	"service desk":        "Service Desk",
-	"external partner":    "External Partner",
-	"key account manager": "Key Account Manager",
-	"kam":                 "Key Account Manager",
+	"external partner":       "External Partner",
+	"key account manager":    "Key Account Manager",
+	"kam":                    "Key Account Manager",
+	"global account manager": "Global Account Manager",
+	"gam":                    "Global Account Manager",
 }
 
-// CanonicalRolePermissions defines the default permission matrix for the 14 canonical roles.
+// CanonicalRolePermissions defines the default permission matrix for the 15 canonical roles.
 // Read-Only strictly NEVER holds audit-log:read or any :write permission (SEC-06).
 var CanonicalRolePermissions map[string][]string
 
@@ -218,6 +220,16 @@ func init() {
 			"files:read", "files:write", "kam:read", "kam:write",
 			"leads:read", "leads:write", "opportunities:read", "opportunities:write",
 			"proposals:read", "proposals:write", "reports:read", "tags:read", "tasks:read", "tasks:write",
+		},
+		"Global Account Manager": {
+			"accounts:read", "accounts:write", "activities:read", "activities:write",
+			"agents:read", "bid-scores:read", "bid-scores:write",
+			"comments:read", "comments:write", "companies:read", "companies:write",
+			"contacts:read", "contacts:write", "documents:read", "documents:write",
+			"files:read", "files:write", "kam:read", "kam:write",
+			"leads:read", "leads:write", "opportunities:read", "opportunities:write",
+			"proposals:read", "proposals:write", "reports:read", "reports:write",
+			"tags:read", "tags:write", "tasks:read", "tasks:write", "territories:read", "users:read",
 		},
 	}
 }
@@ -506,16 +518,67 @@ func (v *OdooAPIKeyVerifier) VerifyAPIKey(ctx context.Context, rawKey string) (*
 	return info, nil
 }
 
-// OdooIdentityResolver resolves JWT users against Odoo S2S /polo/internal/v1/whoami.
+// OdooIdentityResolver resolves JWT users against Odoo S2S /polo/internal/v1/whoami
+// with L1 in-process TTL cache (5s) + L2 tenant-prefixed Redis cache (60s) so every
+// JWT HTTP request does not hammer Odoo with 5-6 SQL queries.
 type OdooIdentityResolver struct {
 	Odoo  odoo.Client
 	Redis *redis.Client
+
+	mu      sync.RWMutex
+	l1Cache map[string]cachedIdentity
+}
+
+type cachedIdentity struct {
+	actor     *Actor
+	expiresAt time.Time
+}
+
+func (r *OdooIdentityResolver) Invalidate(ctx context.Context, companyID int) {
+	prefix := fmt.Sprintf("tenant:%d:whoami:", companyID)
+	r.mu.Lock()
+	for k := range r.l1Cache {
+		if strings.HasPrefix(k, prefix) {
+			delete(r.l1Cache, k)
+		}
+	}
+	r.mu.Unlock()
+	if r.Redis != nil {
+		iter := r.Redis.Scan(ctx, 0, prefix+"*", 200).Iterator()
+		for iter.Next(ctx) {
+			_ = r.Redis.Del(ctx, iter.Val()).Err()
+		}
+	}
 }
 
 func (r *OdooIdentityResolver) ResolveUser(ctx context.Context, clerkUserID, email string, companyID int) (*Actor, error) {
 	if r.Odoo == nil {
 		return nil, errors.New("odoo client unavailable")
 	}
+	rawKey := strings.ToLower(strings.TrimSpace(clerkUserID)) + "|" + strings.ToLower(strings.TrimSpace(email))
+	sum := sha256.Sum256([]byte(rawKey))
+	cacheKey := fmt.Sprintf("tenant:%d:whoami:%s", companyID, hex.EncodeToString(sum[:16]))
+
+	r.mu.RLock()
+	if r.l1Cache != nil {
+		if entry, ok := r.l1Cache[cacheKey]; ok && time.Now().Before(entry.expiresAt) && entry.actor != nil {
+			cp := *entry.actor
+			r.mu.RUnlock()
+			return &cp, nil
+		}
+	}
+	r.mu.RUnlock()
+
+	if r.Redis != nil {
+		if raw, err := r.Redis.Get(ctx, cacheKey).Bytes(); err == nil && len(raw) > 0 {
+			var cached Actor
+			if json.Unmarshal(raw, &cached) == nil && cached.CompanyID > 0 {
+				r.putL1(cacheKey, &cached)
+				return &cached, nil
+			}
+		}
+	}
+
 	payload := map[string]any{}
 	if clerkUserID != "" {
 		payload["actor_clerk_user_id"] = clerkUserID
@@ -553,7 +616,7 @@ func (r *OdooIdentityResolver) ResolveUser(ctx context.Context, clerkUserID, ema
 	for _, rl := range out.Roles {
 		roles = append(roles, NormalizeRoleName(rl))
 	}
-	return &Actor{
+	actor := &Actor{
 		UserID:           strconv.Itoa(out.UserID),
 		UserUUID:         out.LegacyUUID,
 		OdooUID:          out.UserID,
@@ -565,7 +628,28 @@ func (r *OdooIdentityResolver) ResolveUser(ctx context.Context, clerkUserID, ema
 		Permissions:      perms,
 		IsAdmin:          out.IsAdmin,
 		AllowedCountries: out.AllowedCountries,
-	}, nil
+	}
+	r.putL1(cacheKey, actor)
+	if r.Redis != nil {
+		if raw, err := json.Marshal(actor); err == nil {
+			_ = r.Redis.Set(ctx, cacheKey, raw, 60*time.Second).Err()
+		}
+	}
+	return actor, nil
+}
+
+func (r *OdooIdentityResolver) putL1(key string, actor *Actor) {
+	r.mu.Lock()
+	if r.l1Cache == nil {
+		r.l1Cache = make(map[string]cachedIdentity, 128)
+	}
+	if len(r.l1Cache) > 10000 {
+		// Bounded eviction to prevent unbounded memory growth
+		r.l1Cache = make(map[string]cachedIdentity, 128)
+	}
+	cp := *actor
+	r.l1Cache[key] = cachedIdentity{actor: &cp, expiresAt: time.Now().Add(5 * time.Second)}
+	r.mu.Unlock()
 }
 
 // JWKSKeySet caches public keys fetched from Clerk or Microsoft Entra ID JWKS endpoints.

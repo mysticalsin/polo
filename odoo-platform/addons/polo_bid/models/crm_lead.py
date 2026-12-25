@@ -32,6 +32,11 @@ class CrmLead(models.Model):
         default=0,
         help='Exact signed 64-bit integer monetary amount (currency units x 1,000,000).',
     )
+    currency_id = fields.Many2one(
+        'res.currency',
+        string='Deal Currency',
+        default=lambda self: self.env.company.currency_id,
+    )
     stage_key = fields.Selection(
         related='stage_id.stage_key',
         string='Canonical Stage Key',
@@ -140,15 +145,38 @@ class CrmLead(models.Model):
         seq = self.env['ir.sequence'].with_company(company_id).sudo()
         return seq.next_by_code('polo.opp.code') or f'OPP-{uuid.uuid4().hex[:6].upper()}'
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_crm_lead_co_opp_stage_wd
+                ON crm_lead (company_id, stage_key, write_date DESC, id DESC)
+                INCLUDE (name, opp_code, partner_id, user_id, value_micros, expected_revenue, probability, bid_deadline)
+                WHERE active = TRUE AND type = 'opportunity';
+            CREATE INDEX IF NOT EXISTS idx_crm_lead_co_lead_status_rot
+                ON crm_lead (company_id, polo_lead_status, last_stage_change_at)
+                WHERE active = TRUE AND type = 'lead';
+            CREATE INDEX IF NOT EXISTS idx_crm_lead_open_bid_deadline
+                ON crm_lead (company_id, bid_deadline)
+                WHERE active = TRUE AND type = 'opportunity'
+                  AND bid_deadline IS NOT NULL
+                  AND stage_key NOT IN ('closed_won', 'closed_lost');
+            CREATE INDEX IF NOT EXISTS idx_crm_lead_partner_open_opp
+                ON crm_lead (partner_id, company_id)
+                INCLUDE (value_micros, expected_revenue, stage_id, stage_key)
+                WHERE active = TRUE AND type = 'opportunity';
+            """
+        )
+
     @api.model
     def _sync_monetary_vals(self, vals):
-        """Keep 64-bit value_micros and Monetary expected_revenue bidirectionally synced via Decimal."""
+        """Make 64-bit value_micros authoritative over IEEE-754 expected_revenue (fixes ONT-09)."""
         vals = dict(vals)
         has_micros = 'value_micros' in vals and vals['value_micros'] is not None
         has_rev = 'expected_revenue' in vals and vals['expected_revenue'] is not None
-        if has_micros and not has_rev:
+        if has_micros:
             vals['expected_revenue'] = micros_to_monetary(vals['value_micros'])
-        elif has_rev and not has_micros:
+        elif has_rev:
             vals['value_micros'] = monetary_to_micros(vals['expected_revenue'])
         return vals
 
@@ -221,7 +249,16 @@ class CrmLead(models.Model):
         if stage_id:
             target_stage_id = stage_id.id if hasattr(stage_id, 'id') else int(stage_id)
         else:
-            s1_stage = self.env['crm.stage'].search([('stage_key', '=', 's1_lead')], limit=1)
+            s1_stage = self.env['crm.stage'].search(
+                [
+                    ('stage_key', '=', 's1_lead'),
+                    '|',
+                    ('company_id', '=', target_company.id),
+                    ('company_id', '=', False),
+                ],
+                order='company_id asc, sequence asc',
+                limit=1,
+            )
             target_stage_id = s1_stage.id if s1_stage else False
 
         opp_micros = self.value_micros if value_micros is None else int(value_micros)

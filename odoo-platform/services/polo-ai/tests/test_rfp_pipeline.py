@@ -410,13 +410,19 @@ def test_rfp_http_run_and_sse_status_endpoint(api_client: TestClient) -> None:
     orch_id = state["orchestration_id"]
     assert state["status"] == "awaiting_approval"
 
-    # JSON status check
-    st_json = api_client.get(f"/v1/rfp/{orch_id}/status")
+    # JSON status check (pinned to owning tenant X-Polo-Company-Id)
+    st_json = api_client.get(
+        f"/v1/rfp/{orch_id}/status",
+        headers={"X-Polo-Company-Id": "org-acme"},
+    )
     assert st_json.status_code == 200
     assert st_json.json()["orchestration_id"] == orch_id
 
-    # Real SSE stream check
-    st_sse = api_client.get(f"/v1/rfp/{orch_id}/status?stream=true")
+    # Real SSE stream check (pinned to owning tenant)
+    st_sse = api_client.get(
+        f"/v1/rfp/{orch_id}/status?stream=true",
+        headers={"X-Polo-Company-Id": "org-acme"},
+    )
     assert st_sse.status_code == 200
     assert "text/event-stream" in st_sse.headers["content-type"]
     assert "event: rfp_progress" in st_sse.text

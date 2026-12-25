@@ -620,6 +620,8 @@ func (h *Hub) HandleYjsSyncWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	// Prevent OOM DoS from oversized WebSocket frames (BANK-20)
+	conn.SetReadLimit(1 << 20)
 	if h.Metrics != nil {
 		h.Metrics.AddWSConn(1)
 		defer h.Metrics.AddWSConn(-1)
@@ -670,6 +672,16 @@ func (h *Hub) getOrCreateYjsRoom(roomKey string) *yjsRoom {
 	defer h.mu.Unlock()
 	room, ok := h.yjsRooms[roomKey]
 	if !ok {
+		if len(h.yjsRooms) >= 2000 {
+			for k, r := range h.yjsRooms {
+				r.mu.Lock()
+				empty := len(r.clients) == 0
+				r.mu.Unlock()
+				if empty {
+					delete(h.yjsRooms, k)
+				}
+			}
+		}
 		room = &yjsRoom{clients: make(map[*websocket.Conn]struct{})}
 		h.yjsRooms[roomKey] = room
 	}
@@ -679,8 +691,9 @@ func (h *Hub) getOrCreateYjsRoom(roomKey string) *yjsRoom {
 // GetYjsSnapshot returns the latest compacted Yjs CRDT snapshot for a tenant document (Redis or in-memory).
 func (h *Hub) GetYjsSnapshot(ctx context.Context, companyID int, docID string) (*YjsCompactedSnapshot, bool) {
 	roomKey := fmt.Sprintf("%d:%s", companyID, docID)
+	rKey := fmt.Sprintf("tenant:%d:yjs:snapshot:%s", companyID, docID)
 	if h.Redis != nil {
-		if raw, err := h.Redis.Get(ctx, "polo:yjs:snapshot:"+roomKey).Bytes(); err == nil && len(raw) > 0 {
+		if raw, err := h.Redis.Get(ctx, rKey).Bytes(); err == nil && len(raw) > 0 {
 			var snap YjsCompactedSnapshot
 			if json.Unmarshal(raw, &snap) == nil && snap.CompactedUpdate != "" {
 				return &snap, true
@@ -713,11 +726,13 @@ func (h *Hub) compactWithRustEngine(companyID int, orgID, docID string, updates 
 	for i, u := range updates {
 		encoded[i] = base64.StdEncoding.EncodeToString(u)
 	}
+	// Raw Yjs V1 deltas over WSS are plaintext updates; pass encrypted=false so Rust
+	// /v1/crdt/compact merges them cleanly without 422 decrypt errors (BANK-11 fix).
 	body, _ := json.Marshal(map[string]any{
 		"org_id":    orgID,
 		"doc_id":    docID,
 		"updates":   encoded,
-		"encrypted": true,
+		"encrypted": false,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -748,12 +763,16 @@ func (h *Hub) compactWithRustEngine(companyID int, orgID, docID string, updates 
 	snap.CompactedAt = time.Now().UTC().Format(time.RFC3339)
 
 	roomKey := fmt.Sprintf("%d:%s", companyID, docID)
+	rKey := fmt.Sprintf("tenant:%d:yjs:snapshot:%s", companyID, docID)
 	if h.Redis != nil {
 		if stored, err := json.Marshal(&snap); err == nil {
-			_ = h.Redis.Set(ctx, "polo:yjs:snapshot:"+roomKey, stored, 24*time.Hour).Err()
+			_ = h.Redis.Set(ctx, rKey, stored, 24*time.Hour).Err()
 		}
 	}
 	h.mu.Lock()
+	if len(h.yjsSnapshots) > 2000 {
+		h.yjsSnapshots = make(map[string]*YjsCompactedSnapshot)
+	}
 	h.yjsSnapshots[roomKey] = &snap
 	room := h.yjsRooms[roomKey]
 	h.mu.Unlock()

@@ -2,7 +2,9 @@
 from datetime import timedelta
 
 from odoo import api, fields, models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import AccessError, ValidationError
+
+from odoo.addons.polo_core.models.mixins import set_rls_company
 
 
 class PoloKamProspection(models.Model):
@@ -50,6 +52,16 @@ class PoloKamProspection(models.Model):
         ),
     ]
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_polo_kam_prosp_co_src_active
+                ON polo_kam_prospection (company_id, source, external_id)
+                WHERE active = TRUE;
+            """
+        )
+
     @api.model
     def log_manual_prospection(
         self,
@@ -66,6 +78,8 @@ class PoloKamProspection(models.Model):
         if not action_type or not str(action_type).strip():
             raise ValidationError('action_type is required to log a manual prospection.')
         comp_id = company_id.id if hasattr(company_id, 'id') else (company_id or self.env.company.id)
+        if not self.env.su and comp_id not in self.env.user.company_ids.ids and comp_id != self.env.company.id:
+            raise AccessError('Cross-tenant prospection logging is strictly prohibited.')
         return self.create({
             'company_id': comp_id,
             'partner_id': partner_id.id if hasattr(partner_id, 'id') else (partner_id or False),
@@ -81,33 +95,63 @@ class PoloKamProspection(models.Model):
 
     @api.model
     def reconcile_batch(self, company_id, sync_batch_id, rows, source='abc'):
-        """Reconcile an external read-mirror batch: upsert present rows and soft-delete absent ones.
+        """Reconcile an external read-mirror batch with strict tenant isolation and batched prefetch.
 
+        BANK-04: Rejects cross-tenant callers and non-KAM users BEFORE any .sudo() query or delete!
         Strictly scopes absent soft-deletion to `(company_id, source)` so `source='manual'` rows
         are NEVER deleted by an ABC mirror sync!
         """
         if not sync_batch_id:
             raise ValidationError('sync_batch_id is required for prospection batch reconciliation.')
         comp_id = company_id.id if hasattr(company_id, 'id') else int(company_id)
+
+        # BANK-04: Strict multi-company & RBAC authorization check BEFORE any .sudo() access!
+        if not self.env.su:
+            allowed_co_ids = set(self.env.user.company_ids.ids) | {self.env.user.company_id.id}
+            if comp_id not in allowed_co_ids:
+                raise AccessError(
+                    'Cross-tenant prospection batch reconciliation is strictly forbidden (BANK-04).'
+                )
+            if not (
+                self.env.user.has_group('polo_core.group_polo_kam')
+                or self.env.user.has_group('polo_core.group_polo_manager')
+                or self.env.user.has_group('polo_core.group_polo_admin')
+            ):
+                raise AccessError(
+                    'KAM or Administrator privileges are required for prospection batch reconciliation.'
+                )
+
+        set_rls_company(self.env, comp_id)
         now = fields.Datetime.now()
         Model = self.sudo().with_context(active_test=False)
 
-        incoming_ext_ids = set()
-        created = 0
-        updated = 0
-
+        normalized_items = []
+        incoming_ext_ids = []
+        incoming_ext_set = set()
         for item in rows or []:
             ext_id = str(item.get('external_id') or '').strip()
             if not ext_id:
                 raise ValidationError('Every mirror row in reconcile_batch() must provide external_id.')
-            incoming_ext_ids.add(ext_id)
+            normalized_items.append((ext_id, item))
+            if ext_id not in incoming_ext_set:
+                incoming_ext_set.add(ext_id)
+                incoming_ext_ids.append(ext_id)
 
-            existing = Model.search([
+        # Single batch prefetch by external_id instead of N search() calls!
+        existing_map = {}
+        if incoming_ext_ids:
+            existing_recs = Model.search([
                 ('company_id', '=', comp_id),
                 ('source', '=', source),
-                ('external_id', '=', ext_id),
-            ], limit=1)
+                ('external_id', 'in', incoming_ext_ids),
+            ])
+            existing_map = {rec.external_id: rec for rec in existing_recs}
 
+        to_create = []
+        created = 0
+        updated = 0
+
+        for ext_id, item in normalized_items:
             vals = {
                 'partner_id': item.get('partner_id') or False,
                 'owner_id': item.get('owner_id') or False,
@@ -121,6 +165,7 @@ class PoloKamProspection(models.Model):
                 'active': True,
                 'deleted_at': False,
             }
+            existing = existing_map.get(ext_id)
             if existing:
                 existing.write(vals)
                 updated += 1
@@ -130,8 +175,11 @@ class PoloKamProspection(models.Model):
                     'source': source,
                     'external_id': ext_id,
                 })
-                Model.create(vals)
-                created += 1
+                to_create.append(vals)
+
+        if to_create:
+            Model.create(to_create)
+            created = len(to_create)
 
         # Soft-delete active mirror rows for this (company_id, source) absent from incoming batch
         absent_domain = [
@@ -141,7 +189,7 @@ class PoloKamProspection(models.Model):
             ('external_id', '!=', False),
         ]
         if incoming_ext_ids:
-            absent_domain.append(('external_id', 'not in', list(incoming_ext_ids)))
+            absent_domain.append(('external_id', 'not in', incoming_ext_ids))
 
         absent_rows = self.sudo().search(absent_domain)
         soft_deleted = len(absent_rows)
@@ -158,38 +206,55 @@ class PoloKamProspection(models.Model):
 
     @api.model
     def cron_check_kam_staleness(self, stale_days=14):
-        """Hourly/daily KAM nudge cron for stale open initiatives (initiative/lead > stale_days)."""
+        """Per-company RLS-safe batched KAM nudge cron for stale open initiatives (> stale_days)."""
         cutoff = fields.Datetime.now() - timedelta(days=stale_days)
         today_str = fields.Date.context_today(self).isoformat()
         Initiative = self.env['polo.kam.initiative'].sudo()
         Notification = self.env['polo.notification'].sudo()
-
-        stale_inits = Initiative.search([
-            ('active', '=', True),
-            ('stage', 'in', ('initiative', 'lead')),
-            ('last_activity_at', '<=', cutoff),
-        ])
+        companies = self.env['res.company'].sudo().search([])
         nudged = 0
-        for init in stale_inits:
-            if not init.owner_id:
-                continue
-            notif_type = f'kam_stale:{init.stage}:{today_str}'
-            if Notification.search_count([
-                ('company_id', '=', init.company_id.id),
-                ('user_id', '=', init.owner_id.id),
-                ('res_model', '=', 'polo.kam.initiative'),
-                ('res_id', '=', init.id),
-                ('notif_type', '=', notif_type),
-            ]):
-                continue
-            Notification.create({
-                'company_id': init.company_id.id,
-                'user_id': init.owner_id.id,
-                'notif_type': notif_type,
-                'title': f'Stale KAM Initiative: {init.title}',
-                'body': f'No activity recorded for >{stale_days} days on account {init.partner_id.name}.',
-                'res_model': 'polo.kam.initiative',
-                'res_id': init.id,
-            })
-            nudged += 1
+
+        for company in companies:
+            with self.env.cr.savepoint():
+                set_rls_company(self.env, company.id)
+                stale_inits = Initiative.search([
+                    ('company_id', '=', company.id),
+                    ('active', '=', True),
+                    ('stage', 'in', ('initiative', 'lead')),
+                    ('last_activity_at', '<=', cutoff),
+                    ('owner_id', '!=', False),
+                ])
+                if not stale_inits:
+                    continue
+
+                notif_types = [f'kam_stale:initiative:{today_str}', f'kam_stale:lead:{today_str}']
+                existing_notifs = Notification.search([
+                    ('company_id', '=', company.id),
+                    ('res_model', '=', 'polo.kam.initiative'),
+                    ('res_id', 'in', stale_inits.ids),
+                    ('notif_type', 'in', notif_types),
+                ])
+                already_sent = {
+                    (n.user_id.id, n.res_id, n.notif_type) for n in existing_notifs
+                }
+
+                to_create = []
+                for init in stale_inits:
+                    notif_type = f'kam_stale:{init.stage}:{today_str}'
+                    key = (init.owner_id.id, init.id, notif_type)
+                    if key in already_sent:
+                        continue
+                    already_sent.add(key)
+                    to_create.append({
+                        'company_id': company.id,
+                        'user_id': init.owner_id.id,
+                        'notif_type': notif_type,
+                        'title': f'Stale KAM Initiative: {init.title}',
+                        'body': f'No activity recorded for >{stale_days} days on account {init.partner_id.name}.',
+                        'res_model': 'polo.kam.initiative',
+                        'res_id': init.id,
+                    })
+                if to_create:
+                    Notification.create(to_create)
+                    nudged += len(to_create)
         return nudged

@@ -81,9 +81,32 @@ class PoloReference(models.Model):
     )
 
     def init(self):
-        """Create shared pgvector table polo_vector_embeddings + HNSW index if pgvector is available."""
+        """Install vanilla PG16 tsvector GIN + composite partial indexes, and optional pgvector table."""
         super().init()
         cr = self.env.cr
+
+        # 100% vanilla PostgreSQL 16 indexes (zero extensions required!) — eliminates Q5 5k-row scan
+        cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_polo_reference_co_valid_usage
+                ON polo_reference (company_id, status, usage_count DESC, id DESC)
+                WHERE active = TRUE AND status IN ('validated', 'dispatched');
+
+            CREATE INDEX IF NOT EXISTS idx_polo_reference_fts_gin
+                ON polo_reference USING gin (
+                    to_tsvector(
+                        'simple',
+                        COALESCE(title, '') || ' ' ||
+                        COALESCE(description, '') || ' ' ||
+                        COALESCE(technical_summary, '') || ' ' ||
+                        COALESCE(business_summary, '') || ' ' ||
+                        COALESCE(industry, '') || ' ' ||
+                        COALESCE(tags_json, '')
+                    )
+                );
+            """
+        )
+
         cr.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
         has_vector = bool(cr.fetchone())
         if not has_vector:
@@ -141,6 +164,74 @@ class PoloReference(models.Model):
             _logger.warning(
                 'PostgreSQL pgvector extension not installed; skipping polo_vector_embeddings vector(1024) creation.'
             )
+
+    @api.model
+    def search_fts_validated(self, company_id, query_text='', limit=10):
+        """Vanilla PostgreSQL tsvector GIN + ts_rank_cd spotlight reference search (0 extensions)."""
+        cid = company_id.id if hasattr(company_id, 'id') else int(company_id)
+        cap = max(1, min(int(limit or 10), 100))
+        cleaned = (query_text or '').strip()
+        if cleaned:
+            self.env.cr.execute(
+                """
+                SELECT id,
+                       ts_rank_cd(
+                           to_tsvector(
+                               'simple',
+                               COALESCE(title, '') || ' ' ||
+                               COALESCE(description, '') || ' ' ||
+                               COALESCE(technical_summary, '') || ' ' ||
+                               COALESCE(business_summary, '') || ' ' ||
+                               COALESCE(industry, '') || ' ' ||
+                               COALESCE(tags_json, '')
+                           ),
+                           websearch_to_tsquery('simple', %s)
+                       ) AS rank
+                FROM polo_reference
+                WHERE company_id = %s
+                  AND active = TRUE
+                  AND status IN ('validated', 'dispatched')
+                  AND to_tsvector(
+                          'simple',
+                          COALESCE(title, '') || ' ' ||
+                          COALESCE(description, '') || ' ' ||
+                          COALESCE(technical_summary, '') || ' ' ||
+                          COALESCE(business_summary, '') || ' ' ||
+                          COALESCE(industry, '') || ' ' ||
+                          COALESCE(tags_json, '')
+                      ) @@ websearch_to_tsquery('simple', %s)
+                ORDER BY rank DESC, usage_count DESC, id DESC
+                LIMIT %s
+                """,
+                (cleaned, cid, cleaned, cap),
+            )
+            rows = self.env.cr.fetchall()
+            if rows:
+                ids = [r[0] for r in rows]
+                rank_map = {r[0]: float(r[1] or 0.0) for r in rows}
+                recs = self.browse(ids)
+                return recs, rank_map
+        # Fallback to top validated/dispatched by usage_count using idx_polo_reference_co_valid_usage
+        recs = self.search(
+            [
+                ('company_id', '=', cid),
+                ('active', '=', True),
+                ('status', 'in', ('validated', 'dispatched')),
+            ],
+            order='usage_count desc, id desc',
+            limit=cap,
+        )
+        return recs, {r.id: 0.0 for r in recs}
+
+    @api.model
+    def enable_hnsw_iterative_scan_if_available(self):
+        """Enable pgvector 0.8+ hnsw.iterative_scan = relaxed_order safely inside transaction when available."""
+        try:
+            with self.env.cr.savepoint():
+                self.env.cr.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
+                return True
+        except Exception:
+            return False
 
     @api.depends('value_micros')
     def _compute_value_display(self):

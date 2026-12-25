@@ -1,0 +1,15 @@
+apiVersion: v2
+name: polo-360
+description: Bank-Grade Polo 360° (PreSales · GAM · KAM) on Odoo 18 Community Edition — SaaS Pooled/Silo & Sovereign Air-Gapped On-Premises
+type: application
+version: 1.0.0
+appVersion: "18.0-bank-1.0"
+keywords:
+  - odoo
+  - crm
+  - banking
+  - multi-tenant
+  - air-gapped
+  - presales
+  - gam
+  - kam

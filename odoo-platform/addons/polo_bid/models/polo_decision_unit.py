@@ -58,3 +58,9 @@ class PoloDecisionUnit(models.Model):
         for rec in self:
             if rec.influence < 1 or rec.influence > 5:
                 raise ValidationError('Decision unit influence must be between 1 and 5.')
+
+    @api.constrains('is_champion', 'is_blocker')
+    def _check_champion_not_blocker(self):
+        for rec in self:
+            if rec.is_champion and rec.is_blocker:
+                raise ValidationError('A decision-unit stakeholder cannot be both a Champion and a Blocker.')

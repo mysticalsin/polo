@@ -7,7 +7,7 @@ import { ErrorState, LoadingState, StatusBadge } from '../components/StateViews'
 
 /**
  * Shell-less public e-signature ceremony page (`/sign/:token`).
- * Rendered strictly outside <AppShell> and rate-limited at 10 req/IP/hr in polo-gateway.
+ * Rendered strictly outside <AppShell> and rate-limited at the edge.
  */
 export const PublicSignPage: React.FC = () => {
   const { token = '' } = useParams<{ token: string }>();
@@ -20,22 +20,29 @@ export const PublicSignPage: React.FC = () => {
   const [signedAt, setSignedAt] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await poloApi.getPublicSignatureEnvelope(token);
-      setEnvelope(res);
-      setTypedName(res.signerName);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to verify signature token');
-    } finally {
-      setLoading(false);
-    }
-  }, [token]);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await poloApi.getPublicSignatureEnvelope(token, signal);
+        if (signal?.aborted) return;
+        setEnvelope(res);
+        setTypedName(res.signerName);
+      } catch (err) {
+        if (signal?.aborted) return;
+        setError(err instanceof Error ? err.message : 'Unable to verify signature token');
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [token],
+  );
 
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
 
   const handleCompleteSignature = async (e: React.FormEvent) => {
@@ -56,6 +63,8 @@ export const PublicSignPage: React.FC = () => {
       setSubmitting(false);
     }
   };
+
+  const canSign = !submitting && consentAccepted && typedName.trim().length >= 2;
 
   return (
     <div
@@ -80,7 +89,7 @@ export const PublicSignPage: React.FC = () => {
           </StatusBadge>
         </div>
 
-        {loading && <LoadingState label="Verifying signing envelope..." rows={3} />}
+        {loading && <LoadingState label="Verifying signing envelope..." variant="cards" />}
         {!loading && error && <ErrorState message={error} onRetry={() => void load()} />}
 
         {!loading && envelope && signedAt && (
@@ -90,12 +99,12 @@ export const PublicSignPage: React.FC = () => {
               style={{ color: 'var(--success)' }}
               aria-hidden="true"
             />
-            <h1 className="text-xl font-semibold">Document Signed & Sealed</h1>
+            <h1 className="text-xl font-semibold">Document Signed &amp; Sealed</h1>
             <p className="text-sm" style={{ color: 'var(--fg-secondary)' }}>
               {envelope.documentTitle} ({envelope.reference}) was executed by{' '}
               <strong>{typedName}</strong>.
             </p>
-            <div className="text-xs font-mono" style={{ color: 'var(--fg-tertiary)' }}>
+            <div className="text-xs font-mono tabular-nums" style={{ color: 'var(--fg-tertiary)' }}>
               Sealed UTC: {signedAt} · SHA-256: {envelope.sha256Preview}…
             </div>
           </div>
@@ -108,7 +117,7 @@ export const PublicSignPage: React.FC = () => {
                 <span className="text-xs font-mono font-semibold polo-brand-text">
                   {envelope.reference}
                 </span>
-                <span className="text-xs" style={{ color: 'var(--fg-secondary)' }}>
+                <span className="text-xs tabular-nums" style={{ color: 'var(--fg-secondary)' }}>
                   Expires {new Date(envelope.expiresAt).toLocaleDateString()}
                 </span>
               </div>
@@ -121,7 +130,7 @@ export const PublicSignPage: React.FC = () => {
 
             <div className="space-y-2">
               <h2 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--fg-secondary)' }}>
-                Key Clauses & Document Integrity
+                Key Clauses &amp; Document Integrity
               </h2>
               <ul className="space-y-1.5 text-xs ps-4 list-disc">
                 {envelope.clausesSummary.map((clause) => (
@@ -149,14 +158,7 @@ export const PublicSignPage: React.FC = () => {
                 />
               </label>
 
-              <div
-                className="p-4 rounded-lg border text-center italic text-lg"
-                style={{
-                  borderColor: 'var(--border-default)',
-                  backgroundColor: 'var(--surface-soft)',
-                  fontFamily: 'Georgia, serif',
-                }}
-              >
+              <div className="polo-subpanel polo-signature-script p-4 text-center text-lg">
                 {typedName || 'Signature Preview'}
               </div>
 
@@ -174,19 +176,26 @@ export const PublicSignPage: React.FC = () => {
             </div>
 
             {submitError && (
-              <div role="alert" className="text-xs" style={{ color: 'var(--danger)' }}>
+              <div role="alert" className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
                 {submitError}
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={submitting || !consentAccepted || typedName.trim().length < 2}
-              className="polo-btn-primary w-full py-2.5 text-sm inline-flex items-center justify-center gap-2"
-            >
-              <FileSignature className="h-4 w-4" aria-hidden="true" />
-              <span>{submitting ? 'Sealing Signature...' : 'Sign & Execute Document'}</span>
-            </button>
+            <div className="space-y-1.5">
+              <button
+                type="submit"
+                disabled={!canSign}
+                className="polo-btn-primary w-full py-2.5 text-sm inline-flex items-center justify-center gap-2"
+              >
+                <FileSignature className="h-4 w-4" aria-hidden="true" />
+                <span>{submitting ? 'Sealing Signature...' : 'Sign & Execute Document'}</span>
+              </button>
+              {!canSign && !submitting && (
+                <p className="text-[11px] text-center" style={{ color: 'var(--fg-secondary)' }}>
+                  Enter your legal name and accept electronic signing consent to execute.
+                </p>
+              )}
+            </div>
           </form>
         )}
       </div>

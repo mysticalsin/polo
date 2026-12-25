@@ -97,11 +97,11 @@ class ResUsers(models.Model):
         for role in roles:
             perms.update(role.permission_ids.mapped('key'))
 
-        # If user is in polo_core.group_polo_admin (DB res.groups) and no custom
-        # restriction overrides it, ensure full canonical permission set.
+        # If user is in polo_core.group_polo_admin (DB res.groups), grant the full
+        # canonical 53-permission set directly from the constant set (0 extra SQL!).
         if self.has_group('polo_core.group_polo_admin'):
-            all_perms = self.env['polo.rbac.permission'].sudo().search([]).mapped('key')
-            perms.update(all_perms)
+            from .polo_rbac import CANONICAL_PERMISSION_SET
+            perms.update(CANONICAL_PERMISSION_SET)
         return perms
 
     def has_polo_permission(self, permission_key, company=None):

@@ -1,40 +1,36 @@
 # syntax=docker/dockerfile:1.7
-# Multi-stage production build for polo-engine (Odoo 18 Polo PreSales Rust engine)
+# Layer-cache-optimized, air-gap-reproducible, distroless non-root build for polo-engine.
+# Dependency compilation is isolated from src/ edits with BuildKit cache mounts and `--locked`.
 
 FROM rust:1.86-slim-bookworm AS builder
 
 WORKDIR /build
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    pkg-config \
-    ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-# Cache dependency compilation separately from source edits
-COPY Cargo.toml Cargo.lock* ./
-RUN mkdir -p src/bin \
+# 1. Dependency-only pre-build layer (invalidated ONLY when Cargo.toml or Cargo.lock changes)
+COPY Cargo.toml Cargo.lock ./
+RUN --mount=type=cache,id=polo-engine-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=polo-engine-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=polo-engine-target,target=/build/target,sharing=locked \
+    mkdir -p src/bin \
     && echo "pub fn _stub() {}" > src/lib.rs \
     && echo "fn main() {}" > src/main.rs \
     && echo "fn main() {}" > src/bin/polo_bench.rs \
-    && cargo build --release --bin polo-engine \
+    && cargo build --release --locked --bin polo-engine \
     && rm -rf src
 
-# Build real source
+# 2. Application source layer (1-line src edit reuses all compiled dependency crates!)
 COPY src ./src
-RUN touch src/lib.rs src/main.rs \
-    && cargo build --release --bin polo-engine \
-    && strip /build/target/release/polo-engine
+RUN --mount=type=cache,id=polo-engine-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=polo-engine-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=polo-engine-target,target=/build/target,sharing=locked \
+    touch src/lib.rs src/main.rs \
+    && cargo build --release --locked --bin polo-engine \
+    && cp /build/target/release/polo-engine /tmp/polo-engine
 
-FROM debian:bookworm-slim AS runtime
+# 3. Minimal distroless non-root runtime (zero shell, zero curl, read-only rootfs ready)
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 polo \
-    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin polo
-
-COPY --from=builder /build/target/release/polo-engine /usr/local/bin/polo-engine
+COPY --from=builder /tmp/polo-engine /usr/local/bin/polo-engine
 
 ENV POLO_ENGINE_HOST=0.0.0.0 \
     POLO_ENGINE_PORT=8090 \
@@ -42,9 +38,9 @@ ENV POLO_ENGINE_HOST=0.0.0.0 \
 
 EXPOSE 8090
 
-USER polo:polo
+USER nonroot:nonroot
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8090/livez || exit 1
+    CMD ["/usr/local/bin/polo-engine", "--healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/polo-engine"]

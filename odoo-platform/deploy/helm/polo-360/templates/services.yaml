@@ -1,0 +1,100 @@
+{{- $fullName := include "polo-360.fullname" . -}}
+{{- $labels := include "polo-360.labels" . -}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullName }}-odoo
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: odoo
+  ports:
+    - name: http
+      port: {{ .Values.odoo.port }}
+      targetPort: http
+    - name: gevent
+      port: {{ .Values.odoo.geventPort }}
+      targetPort: gevent
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullName }}-gateway
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: gateway
+  ports:
+    - name: api
+      port: {{ .Values.gateway.apiPort }}
+      targetPort: api
+    - name: mcp
+      port: {{ .Values.gateway.mcpPort }}
+      targetPort: mcp
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullName }}-engine
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: engine
+  ports:
+    - name: http
+      port: {{ .Values.engine.port }}
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullName }}-ai
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: ai
+  ports:
+    - name: http
+      port: {{ .Values.ai.port }}
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullName }}-web
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: web
+  ports:
+    - name: http
+      port: {{ .Values.web.port }}
+      targetPort: http
+{{- if .Values.pgbouncer.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullName }}-pgbouncer-tx
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: pgbouncer-tx
+  ports:
+    - name: pg
+      port: {{ .Values.pgbouncer.txPool.port }}
+      targetPort: pg
+{{- end }}

@@ -1,0 +1,413 @@
+{{- $fullName := include "polo-360.fullname" . -}}
+{{- $labels := include "polo-360.labels" . -}}
+{{- $registry := .Values.global.imageRegistry -}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}-odoo
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: odoo
+spec:
+  replicas: {{ .Values.odoo.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: odoo
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+        app.kubernetes.io/component: odoo
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: odoo
+          image: {{ include "polo-360.image" (dict "registry" $registry "image" .Values.odoo.image) | quote }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.odoo.port }}
+            - name: gevent
+              containerPort: {{ .Values.odoo.geventPort }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          env:
+            - name: POLO_DEPLOYMENT_MODE
+              value: {{ .Values.global.deploymentMode | quote }}
+            - name: POLO_RLS_ENABLED
+              value: {{ .Values.global.rlsEnabled | quote }}
+            - name: POLO_REQUIRE_DUAL_CONTROL
+              value: {{ .Values.global.requireDualControl | quote }}
+            - name: POLO_S2S_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: POLO_S2S_SECRET
+            - name: PII_ENCRYPTION_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: PII_ENCRYPTION_MASTER_KEY
+          readinessProbe:
+            httpGet:
+              path: /web/health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /web/health
+              port: http
+            initialDelaySeconds: 45
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.odoo.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: odoo-filestore
+              mountPath: /var/lib/odoo
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: odoo-filestore
+          emptyDir:
+            sizeLimit: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}-gateway
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: gateway
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+        app.kubernetes.io/component: gateway
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: polo-gateway
+          image: {{ include "polo-360.image" (dict "registry" $registry "image" .Values.gateway.image) | quote }}
+          ports:
+            - name: api
+              containerPort: {{ .Values.gateway.apiPort }}
+            - name: mcp
+              containerPort: {{ .Values.gateway.mcpPort }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          env:
+            - name: POLO_ENV
+              value: "production"
+            - name: POLO_DEPLOYMENT_MODE
+              value: {{ .Values.global.deploymentMode | quote }}
+            - name: POLO_RLS_ENABLED
+              value: {{ .Values.global.rlsEnabled | quote }}
+            - name: POLO_ALLOW_NON_EU_LLM
+              value: {{ .Values.global.allowNonEuLlm | quote }}
+            - name: ODOO_URL
+              value: {{ printf "http://%s-odoo:%v" $fullName .Values.odoo.port | quote }}
+            - name: POLO_ENGINE_URL
+              value: {{ printf "http://%s-engine:%v" $fullName .Values.engine.port | quote }}
+            - name: POLO_AI_URL
+              value: {{ printf "http://%s-ai:%v" $fullName .Values.ai.port | quote }}
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: REDIS_URL
+            - name: ODOO_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: ODOO_API_KEY
+            - name: NPS_TOKEN_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: NPS_TOKEN_SECRET
+            - name: EMAIL_TRACKING_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: EMAIL_TRACKING_SECRET
+            - name: POLO_S2S_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: POLO_S2S_SECRET
+            - name: APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: APP_SECRET
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: api
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: api
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}-engine
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: engine
+spec:
+  replicas: {{ .Values.engine.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: engine
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+        app.kubernetes.io/component: engine
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: polo-engine
+          image: {{ include "polo-360.image" (dict "registry" $registry "image" .Values.engine.image) | quote }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.engine.port }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          env:
+            - name: POLO_ENV
+              value: "production"
+            - name: POLO_DEPLOYMENT_MODE
+              value: {{ .Values.global.deploymentMode | quote }}
+            - name: PII_ENCRYPTION_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: PII_ENCRYPTION_MASTER_KEY
+            - name: POLO_S2S_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: POLO_S2S_SECRET
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.engine.resources | nindent 12 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}-ai
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: ai
+spec:
+  replicas: {{ .Values.ai.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: ai
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+        app.kubernetes.io/component: ai
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: polo-ai
+          image: {{ include "polo-360.image" (dict "registry" $registry "image" .Values.ai.image) | quote }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.ai.port }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          env:
+            - name: POLO_ENV
+              value: "production"
+            - name: POLO_DEPLOYMENT_MODE
+              value: {{ .Values.global.deploymentMode | quote }}
+            - name: POLO_AIRGAP_ALLOWED_HOSTS
+              value: {{ .Values.ai.airgapAllowedHosts | quote }}
+            - name: POLO_ALLOW_NON_EU_LLM
+              value: {{ .Values.global.allowNonEuLlm | quote }}
+            - name: OLLAMA_BASE_URL
+              value: {{ .Values.ai.ollamaBaseUrl | quote }}
+            - name: POLO_S2S_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.existingSecret }}
+                  key: POLO_S2S_SECRET
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.ai.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}-web
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  replicas: {{ .Values.web.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: web
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+        app.kubernetes.io/component: web
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: web-spa
+          image: {{ include "polo-360.image" (dict "registry" $registry "image" .Values.web.image) | quote }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.web.port }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.web.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: nginx-cache
+          emptyDir:
+            sizeLimit: 64Mi
+{{- if .Values.pgbouncer.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullName }}-pgbouncer-tx
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer-tx
+spec:
+  replicas: {{ .Values.pgbouncer.txPool.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: pgbouncer-tx
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+        app.kubernetes.io/component: pgbouncer-tx
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: pgbouncer
+          image: {{ include "polo-360.image" (dict "registry" $registry "image" .Values.pgbouncer.image) | quote }}
+          ports:
+            - name: pg
+              containerPort: {{ .Values.pgbouncer.txPool.port }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          env:
+            - name: POOL_MODE
+              value: {{ .Values.pgbouncer.txPool.poolMode | quote }}
+            - name: MAX_CLIENT_CONN
+              value: {{ .Values.pgbouncer.txPool.maxClientConn | quote }}
+            - name: DEFAULT_POOL_SIZE
+              value: {{ .Values.pgbouncer.txPool.defaultPoolSize | quote }}
+            - name: MAX_PREPARED_STATEMENTS
+              value: {{ .Values.pgbouncer.txPool.maxPreparedStatements | quote }}
+            - name: SERVER_RESET_QUERY
+              value: {{ .Values.pgbouncer.txPool.serverResetQuery | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: pgbouncer-cfg
+              mountPath: /etc/pgbouncer
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: pgbouncer-cfg
+          emptyDir:
+            sizeLimit: 4Mi
+{{- end }}

@@ -128,7 +128,7 @@ export function DataTable<T>({
           ) : (
             <div />
           )}
-          <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--fg-secondary)' }}>
+          <div className="flex items-center gap-2 text-xs tabular-nums" style={{ color: 'var(--fg-secondary)' }}>
             <span>{processedRows.length} rows</span>
             {toolbarExtra}
           </div>
@@ -215,7 +215,7 @@ export function DataTable<T>({
                           }
                         : undefined
                     }
-                    className={`border-b transition-colors ${clickable ? 'cursor-pointer' : ''}`}
+                    className={`border-b transition-colors ${clickable ? 'cursor-pointer polo-row-interactive' : ''}`}
                     style={{
                       borderColor: 'var(--border-subtle)',
                       backgroundColor: selected ? 'var(--brand-primary-tint)' : 'transparent',

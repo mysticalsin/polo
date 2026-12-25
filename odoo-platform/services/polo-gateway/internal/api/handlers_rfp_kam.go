@@ -35,26 +35,348 @@ func (g *Gateway) handleListBidWorkspaces(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"data": rows, "count": len(rows)})
 }
 
+var canonicalRFPPipelineStages = []struct {
+	index int
+	key   string
+	label string
+}{
+	{1, "orchestrate", "1. Orchestrate"},
+	{2, "requirement_extract", "2. Req Extract"},
+	{3, "embed_requirement", "3. Embed (1024d)"},
+	{4, "story_match", "4. Ref Match"},
+	{5, "section_planning", "5. Section Plan"},
+	{6, "section_draft", "6. Section Draft"},
+	{7, "legal_scan", "7. 5-Persona Scan"},
+	{8, "proposal_compile", "8. Compile"},
+	{9, "qa_review", "9. QA & Gate 2"},
+	{10, "compliance_fill", "10. BidFact Fill"},
+}
+
 func (g *Gateway) handleGetBidWorkspace(w http.ResponseWriter, r *http.Request) {
 	actor, _ := auth.FromContext(r.Context())
-	id, err := g.Odoo.ResolveIDByUUID(r.Context(), actor.CompanyID, "polo.bid.workspace", chi.URLParam(r, "workspaceId"))
-	if err != nil {
-		writeOdooError(w, err)
-		return
+	rawWSID := strings.TrimSpace(chi.URLParam(r, "workspaceId"))
+	var (
+		id  int
+		err error
+	)
+	if rawWSID == "" || strings.EqualFold(rawWSID, "default") {
+		wsRows, werr := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.bid.workspace", nil, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid"},
+			Order:  "write_date desc, id desc",
+			Limit:  1,
+		})
+		if werr != nil {
+			writeOdooError(w, werr)
+			return
+		}
+		if len(wsRows) == 0 {
+			emptyStages := make([]map[string]any, 0, len(canonicalRFPPipelineStages))
+			for _, st := range canonicalRFPPipelineStages {
+				emptyStages = append(emptyStages, map[string]any{
+					"index":  st.index,
+					"key":    st.key,
+					"label":  st.label,
+					"status": "pending",
+				})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id":              "",
+				"orchestrationId": "",
+				"oppCode":         "NONE",
+				"title":           "No Active RFP Workspace",
+				"accountName":     "",
+				"ndaTier":         "A",
+				"gate1Approved":   false,
+				"gate2Approved":   false,
+				"pipelineStages":  emptyStages,
+				"reviewIssues":    []any{},
+				"bidFacts":        []any{},
+				"workspace":       map[string]any{},
+				"requirements":    []any{},
+			})
+			return
+		}
+		id = intFromAny(wsRows[0]["id"])
+	} else {
+		id, err = g.Odoo.ResolveIDByUUID(r.Context(), actor.CompanyID, "polo.bid.workspace", rawWSID)
+		if err != nil {
+			writeOdooError(w, err)
+			return
+		}
 	}
 	rows, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.bid.workspace", []any{[]any{"id", "=", id}}, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "name", "lead_id", "status", "write_date"},
+		Fields: []string{"id", "legacy_uuid", "name", "lead_id", "status", "has_tier_d_document", "write_date"},
 		Limit:  1,
 	})
 	if err != nil || len(rows) == 0 {
 		writeError(w, http.StatusNotFound, "not_found", "Bid workspace not found")
 		return
 	}
-	reqs, _ := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.rfp.requirement", []any{[]any{"workspace_id", "=", id}}, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "external_ref", "text", "priority", "status"},
-		Limit:  200,
+	ws := rows[0]
+	var (
+		reqs   []map[string]any
+		orchs  []map[string]any
+		gates  []map[string]any
+		issues []map[string]any
+		facts  []map[string]any
+	)
+	var wg sync.WaitGroup
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		reqs, _ = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.rfp.requirement", []any{[]any{"workspace_id", "=", id}}, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid", "external_ref", "text", "priority", "status"},
+			Limit:  200,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		orchs, _ = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.rfp.orchestration", []any{[]any{"workspace_id", "=", id}}, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid", "rfp_request_id", "state", "current_phase", "completed_phases_json", "approval_confirmed"},
+			Order:  "id desc",
+			Limit:  1,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		gates, _ = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.approval.gate", []any{[]any{"workspace_id", "=", id}}, odoo.SearchOptions{
+			Fields: []string{"id", "gate_key", "status"},
+			Limit:  20,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		issues, _ = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.review.issue", []any{[]any{"workspace_id", "=", id}}, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid", "category", "severity", "status", "title"},
+			Limit:  100,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		facts, _ = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.bid.fact", []any{[]any{"workspace_id", "=", id}}, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid", "requirement_id", "claim", "verdict", "band", "score_bps", "evidence_kinds_json", "status", "produced_by_agent_key"},
+			Limit:  100,
+		})
+	}()
+	wg.Wait()
+
+	wsUUID := firstNonEmptyString(ws, "legacy_uuid")
+	if wsUUID == "" {
+		wsUUID = strconv.Itoa(id)
+	}
+	leadIDStr, leadName := m2oIDAndName(ws["lead_id"])
+	oppCode := "OPP-" + leadIDStr
+	if leadIDStr == "" {
+		oppCode = "WS-" + strconv.Itoa(id)
+	}
+	accountName := leadName
+	if accountName == "" {
+		accountName = stringOrDefault(ws["name"], "Bid Workspace")
+	}
+
+	ndaTier := "A"
+	if td, ok := ws["has_tier_d_document"].(bool); ok && td {
+		ndaTier = "D"
+	}
+
+	gate1Approved := false
+	gate2Approved := false
+	for _, gt := range gates {
+		gk := firstNonEmptyString(gt, "gate_key")
+		st := firstNonEmptyString(gt, "status")
+		if gk == "approve_drafting" && st == "approved" {
+			gate1Approved = true
+		}
+		if gk == "rfp_approve" && st == "approved" {
+			gate2Approved = true
+		}
+	}
+
+	orchID := ""
+	completedSet := map[string]bool{}
+	currentPhase := ""
+	orchState := ""
+	if len(orchs) > 0 {
+		o := orchs[0]
+		orchID = firstNonEmptyString(o, "legacy_uuid", "rfp_request_id")
+		if orchID == "" {
+			orchID = strconv.Itoa(intFromAny(o["id"]))
+		}
+		currentPhase = firstNonEmptyString(o, "current_phase")
+		orchState = firstNonEmptyString(o, "state")
+		if rawDone, ok := o["completed_phases_json"].(string); ok && strings.TrimSpace(rawDone) != "" {
+			var done []string
+			if json.Unmarshal([]byte(rawDone), &done) == nil {
+				for _, p := range done {
+					completedSet[p] = true
+				}
+			}
+		}
+	}
+
+	pipelineStages := make([]map[string]any, 0, len(canonicalRFPPipelineStages))
+	for _, st := range canonicalRFPPipelineStages {
+		status := "pending"
+		if completedSet[st.key] || orchState == "completed" {
+			status = "completed"
+		} else if currentPhase == st.key {
+			switch orchState {
+			case "awaiting_approval":
+				status = "awaiting_approval"
+			case "failed", "rejected":
+				status = "blocked"
+			default:
+				status = "running"
+			}
+		}
+		pipelineStages = append(pipelineStages, map[string]any{
+			"index":  st.index,
+			"key":    st.key,
+			"label":  st.label,
+			"status": status,
+		})
+	}
+
+	reviewIssues := make([]map[string]any, 0, len(issues))
+	for _, iss := range issues {
+		issID := firstNonEmptyString(iss, "legacy_uuid")
+		if issID == "" {
+			issID = strconv.Itoa(intFromAny(iss["id"]))
+		}
+		cat := strings.ToLower(firstNonEmptyString(iss, "category"))
+		persona := "PreSales"
+		switch {
+		case strings.Contains(cat, "legal"):
+			persona = "Legal"
+		case strings.Contains(cat, "fin"):
+			persona = "Finance"
+		case strings.Contains(cat, "mark"):
+			persona = "Marketing"
+		case strings.Contains(cat, "bid"):
+			persona = "BidMgr"
+		}
+		sev := strings.ToLower(firstNonEmptyString(iss, "severity"))
+		if sev != "critical" && sev != "high" && sev != "medium" && sev != "low" {
+			sev = "medium"
+		}
+		st := strings.ToLower(firstNonEmptyString(iss, "status"))
+		reviewIssues = append(reviewIssues, map[string]any{
+			"id":       issID,
+			"persona":  persona,
+			"severity": sev,
+			"title":    firstNonEmptyString(iss, "title"),
+			"resolved": st == "resolved" || st == "waived",
+		})
+	}
+
+	reqCodeByID := make(map[string]string, len(reqs))
+	reqTitleByID := make(map[string]string, len(reqs))
+	for _, rq := range reqs {
+		rid := strconv.Itoa(intFromAny(rq["id"]))
+		reqCodeByID[rid] = firstNonEmptyString(rq, "external_ref")
+		reqTitleByID[rid] = firstNonEmptyString(rq, "text")
+	}
+
+	bidFacts := make([]map[string]any, 0, len(facts))
+	for _, f := range facts {
+		fid := firstNonEmptyString(f, "legacy_uuid")
+		if fid == "" {
+			fid = strconv.Itoa(intFromAny(f["id"]))
+		}
+		rid, rname := m2oIDAndName(f["requirement_id"])
+		reqCode := reqCodeByID[rid]
+		if reqCode == "" {
+			reqCode = "REQ-" + fid
+		}
+		reqTitle := reqTitleByID[rid]
+		if reqTitle == "" {
+			reqTitle = rname
+		}
+		var evKinds []string
+		if rawEv, ok := f["evidence_kinds_json"].(string); ok && strings.TrimSpace(rawEv) != "" {
+			_ = json.Unmarshal([]byte(rawEv), &evKinds)
+		}
+		if evKinds == nil {
+			evKinds = []string{}
+		}
+		band := strings.ToUpper(firstNonEmptyString(f, "band"))
+		if band != "VERIFIED" && band != "PROBABLE" && band != "POSSIBLE" {
+			band = "POSSIBLE"
+		}
+		status := strings.ToUpper(firstNonEmptyString(f, "status"))
+		if status != "PROPOSED" && status != "APPLIED" && status != "DISMISSED" && status != "SUPERSEDED" {
+			status = "PROPOSED"
+		}
+		verdict := strings.ToUpper(firstNonEmptyString(f, "verdict"))
+		if verdict == "" {
+			verdict = "COMPLIANT"
+		}
+		bidFacts = append(bidFacts, map[string]any{
+			"id":                 fid,
+			"requirementCode":    reqCode,
+			"requirementTitle":   reqTitle,
+			"claim":              firstNonEmptyString(f, "claim"),
+			"verdict":            verdict,
+			"band":               band,
+			"scoreBps":           intFromAny(f["score_bps"]),
+			"evidenceKinds":      evKinds,
+			"rationale":          "Grounded compliance proposition awaiting reviewer sign-off.",
+			"status":             status,
+			"producedByAgentKey": stringOrDefault(f["produced_by_agent_key"], "rfp-compliance-proposer"),
+			"citations":          []any{},
+		})
+	}
+
+	if reqs == nil {
+		reqs = []map[string]any{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":              wsUUID,
+		"orchestrationId": orchID,
+		"oppCode":         oppCode,
+		"title":           stringOrDefault(ws["name"], "RFP Workspace"),
+		"accountName":     accountName,
+		"ndaTier":         ndaTier,
+		"gate1Approved":   gate1Approved,
+		"gate2Approved":   gate2Approved,
+		"pipelineStages":  pipelineStages,
+		"reviewIssues":    reviewIssues,
+		"bidFacts":        bidFacts,
+		"workspace":       ws,
+		"requirements":    reqs,
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"workspace": rows[0], "requirements": reqs})
+}
+
+func (g *Gateway) handleUpdateReviewIssue(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.FromContext(r.Context())
+	rawIssueID := chi.URLParam(r, "issueId")
+	issueID, err := g.Odoo.ResolveIDByUUID(r.Context(), actor.CompanyID, "polo.review.issue", rawIssueID)
+	if err != nil {
+		writeOdooError(w, err)
+		return
+	}
+	var body struct {
+		Resolved bool `json:"resolved"`
+	}
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	nextStatus := "open"
+	if body.Resolved {
+		nextStatus = "resolved"
+	}
+	if _, err := g.Odoo.Write(r.Context(), actor.CompanyID, "polo.review.issue", []int{issueID}, map[string]any{
+		"status": nextStatus,
+	}); err != nil {
+		writeOdooError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":       rawIssueID,
+		"odooId":   issueID,
+		"resolved": body.Resolved,
+		"status":   nextStatus,
+	})
 }
 
 func (g *Gateway) handleBidWorkspaceMatrix(w http.ResponseWriter, r *http.Request) {
@@ -569,12 +891,201 @@ func (g *Gateway) handleKAMWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	initCountByPartner := make(map[string]int)
+	initPipeByPartner := make(map[string]int64)
+	normInitiatives := make([]map[string]any, 0, len(initiatives))
+	for _, row := range initiatives {
+		oid := intFromAny(row["id"])
+		idStr := firstNonEmptyString(row, "legacy_uuid")
+		if idStr == "" {
+			idStr = strconv.Itoa(oid)
+		}
+		pidStr, accName := m2oIDAndName(row["partner_id"])
+		_, ownerName := m2oIDAndName(row["owner_id"])
+		if ownerName == "" {
+			ownerName = "Unassigned"
+		}
+		_, convOpp := m2oIDAndName(row["converted_lead_id"])
+		stage := strings.ToLower(firstNonEmptyString(row, "stage"))
+		if stage != "initiative" && stage != "lead" && stage != "opportunity" && stage != "dropped" {
+			stage = "initiative"
+		}
+		estMicros, _ := bodyInt64(row, "estimated_value_micros")
+		if pidStr != "" && stage != "dropped" {
+			initCountByPartner[pidStr]++
+			initPipeByPartner[pidStr] += estMicros
+		}
+		item := map[string]any{
+			"id":                   idStr,
+			"code":                 "KAM-" + strconv.Itoa(oid),
+			"accountName":          accName,
+			"title":                firstNonEmptyString(row, "title"),
+			"stage":                stage,
+			"estimatedValueMicros": strconv.FormatInt(estMicros, 10),
+			"currency":             "EUR",
+			"ownerName":            ownerName,
+			"updatedAt":            firstNonEmptyString(row, "write_date"),
+		}
+		if convOpp != "" {
+			item["convertedOppCode"] = convOpp
+		}
+		normInitiatives = append(normInitiatives, item)
+	}
+
+	normAccounts := make([]map[string]any, 0, len(accounts))
+	for _, row := range accounts {
+		oid := intFromAny(row["id"])
+		oidStr := strconv.Itoa(oid)
+		idStr := firstNonEmptyString(row, "legacy_uuid")
+		if idStr == "" {
+			idStr = oidStr
+		}
+		tier := strings.ToLower(firstNonEmptyString(row, "account_tier"))
+		if tier != "key" && tier != "top" && tier != "standard" {
+			tier = "key"
+		}
+		ownerModel := strings.ToLower(firstNonEmptyString(row, "kam_owner_model"))
+		if ownerModel != "presales_driven" && ownerModel != "manager_driven" {
+			ownerModel = "presales_driven"
+		}
+		_, sponsor := m2oIDAndName(row["director_sponsor_id"])
+		if sponsor == "" {
+			sponsor = "Unassigned"
+		}
+		acc := map[string]any{
+			"id":                idStr,
+			"name":              firstNonEmptyString(row, "name"),
+			"tier":              tier,
+			"ownerModel":        ownerModel,
+			"directorSponsor":   sponsor,
+			"activeInitiatives": initCountByPartner[oidStr],
+			"pipelineMicros":    strconv.FormatInt(initPipeByPartner[oidStr], 10),
+			"currency":          "EUR",
+		}
+		if rank := intFromAny(row["top_account_rank"]); rank > 0 {
+			acc["rank"] = rank
+		}
+		normAccounts = append(normAccounts, acc)
+	}
+
+	normDrafts := make([]map[string]any, 0, len(drafts))
+	for _, row := range drafts {
+		oid := intFromAny(row["id"])
+		idStr := firstNonEmptyString(row, "legacy_uuid")
+		if idStr == "" {
+			idStr = strconv.Itoa(oid)
+		}
+		_, accName := m2oIDAndName(row["partner_id"])
+		_, sessTitle := m2oIDAndName(row["session_id"])
+		if sessTitle == "" {
+			sessTitle = "KAM Session #" + strconv.Itoa(oid)
+		}
+		st := strings.ToLower(firstNonEmptyString(row, "status"))
+		if st != "pending" && st != "approved" && st != "rejected" {
+			st = "pending"
+		}
+		proposedNotes := firstNonEmptyString(row, "note_draft_json")
+		if strings.HasPrefix(proposedNotes, "{") {
+			var parsed map[string]any
+			if json.Unmarshal([]byte(proposedNotes), &parsed) == nil {
+				if summary := firstNonEmptyString(parsed, "summary", "body", "notes"); summary != "" {
+					proposedNotes = summary
+				}
+			}
+		}
+		proposedTasks := []string{}
+		if rawTasks, ok := row["task_drafts_json"].(string); ok && strings.TrimSpace(rawTasks) != "" {
+			var strTasks []string
+			if json.Unmarshal([]byte(rawTasks), &strTasks) == nil {
+				proposedTasks = strTasks
+			} else {
+				var objTasks []map[string]any
+				if json.Unmarshal([]byte(rawTasks), &objTasks) == nil {
+					for _, t := range objTasks {
+						if title := firstNonEmptyString(t, "title", "name", "summary"); title != "" {
+							proposedTasks = append(proposedTasks, title)
+						}
+					}
+				}
+			}
+		}
+		normDrafts = append(normDrafts, map[string]any{
+			"id":             idStr,
+			"accountName":    accName,
+			"sessionTitle":   sessTitle,
+			"consultantName": "Consultant",
+			"capturedAt":     firstNonEmptyString(row, "create_date"),
+			"status":         st,
+			"proposedNotes":  proposedNotes,
+			"proposedTasks":  proposedTasks,
+			"aiAgentKey":     stringOrDefault(row["source"], "kam-session-synthesizer"),
+		})
+	}
+
+	normHandoffs := make([]map[string]any, 0, len(handoffs))
+	for _, row := range handoffs {
+		oid := intFromAny(row["id"])
+		idStr := firstNonEmptyString(row, "legacy_uuid")
+		if idStr == "" {
+			idStr = strconv.Itoa(oid)
+		}
+		_, accName := m2oIDAndName(row["partner_id"])
+		initID, initTitle := m2oIDAndName(row["initiative_id"])
+		initCode := initTitle
+		if initCode == "" {
+			initCode = "KAM-" + initID
+		}
+		st := strings.ToLower(firstNonEmptyString(row, "status"))
+		if st != "draft" && st != "exported" && st != "confirmed" {
+			st = "draft"
+		}
+		payloadObj := map[string]any{}
+		if rawP, ok := row["export_payload_json"].(string); ok && strings.TrimSpace(rawP) != "" {
+			_ = json.Unmarshal([]byte(rawP), &payloadObj)
+		}
+		hItem := map[string]any{
+			"id":             idStr,
+			"initiativeCode": initCode,
+			"accountName":    accName,
+			"status":         st,
+			"payloadJson":    payloadObj,
+			"updatedAt":      firstNonEmptyString(row, "write_date", "exported_at"),
+		}
+		if ref := firstNonEmptyString(row, "external_ref"); ref != "" {
+			hItem["abcReferenceCode"] = ref
+		}
+		normHandoffs = append(normHandoffs, hItem)
+	}
+
+	normProspections := make([]map[string]any, 0, len(prospections))
+	for _, row := range prospections {
+		oid := intFromAny(row["id"])
+		idStr := firstNonEmptyString(row, "legacy_uuid")
+		if idStr == "" {
+			idStr = strconv.Itoa(oid)
+		}
+		_, accName := m2oIDAndName(row["partner_id"])
+		src := strings.ToLower(firstNonEmptyString(row, "source"))
+		if src != "abc_mirror" && src != "manual" {
+			src = "manual"
+		}
+		normProspections = append(normProspections, map[string]any{
+			"id":          idStr,
+			"accountName": accName,
+			"source":      src,
+			"contactName": stringOrDefault(row["external_id"], "Account Contact"),
+			"topic":       firstNonEmptyString(row, "notes", "action_type"),
+			"outcome":     "open",
+			"loggedAt":    firstNonEmptyString(row, "occurred_at"),
+		})
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"accounts":     accounts,
-		"initiatives":  initiatives,
-		"drafts":       drafts,
-		"handoffs":     handoffs,
-		"prospections": prospections,
+		"accounts":     normAccounts,
+		"initiatives":  normInitiatives,
+		"drafts":       normDrafts,
+		"handoffs":     normHandoffs,
+		"prospections": normProspections,
 	})
 }
 

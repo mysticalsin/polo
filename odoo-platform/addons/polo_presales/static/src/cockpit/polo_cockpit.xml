@@ -1122,12 +1122,12 @@
                                 <div t-foreach="state.approvals" t-as="req" t-key="req.id" class="o_polo_list_item">
                                     <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
                                         <div>
-                                            <div class="fw-bold" t-esc="req.summary or humanLabel(req.action_type)"/>
+                                            <div class="fw-bold" t-esc="req.summary || humanLabel(req.action_type)"/>
                                             <div class="small o_polo_num" style="color: var(--polo-text-muted);">
                                                 Maker: <strong t-esc="req.maker_name || ('User #' + req.maker_user_id)"/> ·
                                                 <t t-esc="formatDateShort(req.created_at)"/>
                                                 <t t-if="req.payload_sha256">
-                                                    · Hash: <span class="o_polo_code" t-esc="String(req.payload_sha256).slice(0, 12)"/>
+                                                    · Hash: <span class="o_polo_code" t-esc="(req.payload_sha256 || '').slice(0, 12)"/>
                                                 </t>
                                             </div>
                                         </div>

@@ -163,7 +163,7 @@ export const RfpWorkspacePage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const [searchParams] = useSearchParams();
-  const workspaceId = searchParams.get('ws') || 'ws-142';
+  const workspaceId = searchParams.get('ws') || 'default';
 
   const {
     data: workspace,
@@ -271,7 +271,7 @@ export const RfpWorkspacePage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!workspace) return;
+    if (!workspace || !workspace.id || !workspace.orchestrationId) return;
     return subscribeRfpStream(
       workspace.id,
       workspace.orchestrationId,

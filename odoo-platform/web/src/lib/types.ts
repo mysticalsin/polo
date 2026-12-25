@@ -413,6 +413,13 @@ export interface SystemPosture {
   tenantName?: string;
   currentUserId?: number;
   currentUserName?: string;
+  isAdmin?: boolean;
+  roles?: string[];
+  dualControlRequired?: boolean;
+  activeTenantKeyKid?: string;
+  activeTenantKeyProvider?: string;
+  auditChainHeadSeq?: number;
+  auditChainHeadHash?: string;
 }
 
 export type ApprovalActionType =
@@ -448,4 +455,72 @@ export interface AuditChainVerificationResult {
   brokenEntryUuid?: string;
   detail?: string;
 }
+
+export interface AuditEvidenceBundle {
+  bundleId: string;
+  exportedAt: string;
+  companyId?: number;
+  entryCount: number;
+  chainValid: boolean;
+  headHash: string;
+  headSeq: number;
+  bundleSha256: string;
+  format: 'json' | 'jsonl';
+  filename: string;
+  entries: unknown[];
+  jsonl?: string;
+  certificate: {
+    algorithm: string;
+    chainValid: boolean;
+    headHash: string;
+    headSeq: number;
+    entryCount: number;
+    bundleSha256: string;
+    exportedAt: string;
+    signature?: string;
+  };
+}
+
+export type KekProviderKey =
+  | 'local_kek'
+  | 'vault_transit'
+  | 'aws_kms'
+  | 'azure_kv'
+  | 'pkcs11_hsm'
+  | string;
+
+export interface TenantEncryptionKey {
+  id: string;
+  kid: string;
+  keyVersion: number;
+  kekProvider: KekProviderKey;
+  kekUri?: string;
+  dekFingerprint?: string;
+  state: 'active' | 'rotated' | 'shredded';
+  createdAt?: string;
+  rotatedAt?: string;
+  shreddedAt?: string;
+}
+
+export interface SecurityPolicySummary {
+  ipAllowlist: string[];
+  ipAllowlistCount: number;
+  sessionIdleTimeoutMinutes: number;
+  mfaStepUpRequired: boolean;
+  scimEnabled: boolean;
+  scimProvisionedUsersCount?: number;
+  dualControlRequired?: boolean;
+  updatedAt?: string;
+}
+
+export interface SiemSinkRecord {
+  id: string;
+  name: string;
+  sinkType: string;
+  endpoint: string;
+  enabled: boolean;
+  status: 'active' | 'degraded' | 'disabled';
+  lastDeliveredAt?: string;
+}
+
 

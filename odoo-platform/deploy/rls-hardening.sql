@@ -91,6 +91,55 @@ BEGIN
 END
 $$;
 
+-- 4a. Narrow SECURITY DEFINER helper so Odoo bootstrap/login identity partners
+--     (OdooBot, Public, templates, active tenant's own res_company/res_users partners)
+--     remain resolvable under `polo_app_user` while ALL customer/account/contact rows
+--     and OTHER tenants' admin/company partners remain strictly fail-closed by
+--     `app.current_company_id`.
+DO $$
+BEGIN
+    IF to_regclass('public.res_users') IS NOT NULL
+       AND to_regclass('public.res_company') IS NOT NULL THEN
+        EXECUTE $fn$
+            CREATE OR REPLACE FUNCTION public.polo_is_system_identity_partner(p_partner_id INTEGER)
+            RETURNS BOOLEAN
+            LANGUAGE sql
+            STABLE
+            SECURITY DEFINER
+            SET search_path = pg_catalog, public
+            AS $body$
+                SELECT EXISTS (
+                    SELECT 1
+                      FROM public.res_users u
+                     WHERE u.partner_id = p_partner_id
+                       AND (
+                           u.login IN ('__system__', 'public', 'default', 'portaltemplate')
+                           OR u.company_id = NULLIF(current_setting('app.current_company_id', true), '')::integer
+                           OR (
+                               NULLIF(current_setting('app.current_company_id', true), '') IS NULL
+                               AND u.login = 'admin'
+                           )
+                       )
+                ) OR EXISTS (
+                    SELECT 1
+                      FROM public.res_company c
+                     WHERE c.partner_id = p_partner_id
+                       AND (
+                           c.id = NULLIF(current_setting('app.current_company_id', true), '')::integer
+                           OR (
+                               NULLIF(current_setting('app.current_company_id', true), '') IS NULL
+                               AND c.id = 1
+                           )
+                       )
+                );
+            $body$;
+        $fn$;
+        REVOKE ALL ON FUNCTION public.polo_is_system_identity_partner(INTEGER) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION public.polo_is_system_identity_partner(INTEGER) TO polo_app_user;
+    END IF;
+END
+$$;
+
 -- 4. Enable & FORCE Row-Level Security with AS RESTRICTIVE fail-closed tenant policy
 --    across every tenant-scoped `polo_*` table + core CRM tenant tables.
 DO $$
@@ -98,6 +147,8 @@ DECLARE
     tbl RECORD;
     pol_permissive TEXT;
     pol_restrictive TEXT;
+    using_expr TEXT;
+    check_expr TEXT;
     excluded_tables TEXT[] := ARRAY[
         'polo_audit_chain_head',
         'polo_rbac_permission'
@@ -128,44 +179,59 @@ BEGIN
         EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol_permissive, tbl.table_name);
         EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol_restrictive, tbl.table_name);
 
+        IF tbl.table_name = 'res_partner' THEN
+            using_expr :=
+                'company_id = NULLIF(current_setting(''app.current_company_id'', true), '''')::integer '
+                'OR public.polo_is_system_identity_partner(id)';
+            -- Strict write check: NO tenant session may insert or mutate NULL-company rows!
+            check_expr :=
+                'company_id = NULLIF(current_setting(''app.current_company_id'', true), '''')::integer';
+        ELSE
+            using_expr := 'company_id = NULLIF(current_setting(''app.current_company_id'', true), '''')::integer';
+            check_expr := 'company_id = NULLIF(current_setting(''app.current_company_id'', true), '''')::integer';
+        END IF;
+
         -- Permissive policy grants access ONLY when app.current_company_id matches company_id
         EXECUTE format(
-            'CREATE POLICY %I ON public.%I AS PERMISSIVE FOR ALL TO polo_app_user '
-            'USING (company_id = NULLIF(current_setting(''app.current_company_id'', true), '''')::integer) '
-            'WITH CHECK (company_id = NULLIF(current_setting(''app.current_company_id'', true), '''')::integer)',
-            pol_permissive, tbl.table_name
+            'CREATE POLICY %I ON public.%I AS PERMISSIVE FOR ALL TO polo_app_user USING (%s) WITH CHECK (%s)',
+            pol_permissive, tbl.table_name, using_expr, check_expr
         );
 
         -- Restrictive policy acts as non-bypassable AND-guard even if another permissive policy is added later
         EXECUTE format(
-            'CREATE POLICY %I ON public.%I AS RESTRICTIVE FOR ALL TO polo_app_user '
-            'USING (company_id = NULLIF(current_setting(''app.current_company_id'', true), '''')::integer) '
-            'WITH CHECK (company_id = NULLIF(current_setting(''app.current_company_id'', true), '''')::integer)',
-            pol_restrictive, tbl.table_name
+            'CREATE POLICY %I ON public.%I AS RESTRICTIVE FOR ALL TO polo_app_user USING (%s) WITH CHECK (%s)',
+            pol_restrictive, tbl.table_name, using_expr, check_expr
         );
     END LOOP;
 END
 $$;
 
 -- 5. Narrow SECURITY DEFINER pre-auth lookup for API keys (returns ONLY id + company_id)
-CREATE OR REPLACE FUNCTION public.polo_lookup_api_key_company(p_hashed_key TEXT)
-RETURNS TABLE (api_key_id INTEGER, tenant_company_id INTEGER)
-LANGUAGE sql
-STABLE
-SECURITY DEFINER
-SET search_path = pg_catalog, public
-AS $$
-    SELECT k.id, k.company_id
-    FROM public.polo_api_key k
-    WHERE k.hashed_key = p_hashed_key
-      AND k.active = TRUE
-      AND k.revoked_at IS NULL
-      AND (k.expires_at IS NULL OR k.expires_at > NOW())
-    LIMIT 1;
+DO $$
+BEGIN
+    IF to_regclass('public.polo_api_key') IS NOT NULL THEN
+        EXECUTE $fn$
+            CREATE OR REPLACE FUNCTION public.polo_lookup_api_key_company(p_hashed_key TEXT)
+            RETURNS TABLE (api_key_id INTEGER, tenant_company_id INTEGER)
+            LANGUAGE sql
+            STABLE
+            SECURITY DEFINER
+            SET search_path = pg_catalog, public
+            AS $body$
+                SELECT k.id, k.company_id
+                FROM public.polo_api_key k
+                WHERE k.hashed_key = p_hashed_key
+                  AND k.active = TRUE
+                  AND k.revoked_at IS NULL
+                  AND (k.expires_at IS NULL OR k.expires_at > NOW())
+                LIMIT 1;
+            $body$;
+        $fn$;
+        REVOKE ALL ON FUNCTION public.polo_lookup_api_key_company(TEXT) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION public.polo_lookup_api_key_company(TEXT) TO polo_app_user;
+    END IF;
+END
 $$;
-
-REVOKE ALL ON FUNCTION public.polo_lookup_api_key_company(TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.polo_lookup_api_key_company(TEXT) TO polo_app_user;
 
 -- 6. Verification view: inspect RLS status across all protected tenant tables
 CREATE OR REPLACE VIEW public.polo_rls_posture_v AS

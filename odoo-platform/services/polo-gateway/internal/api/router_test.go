@@ -433,6 +433,10 @@ func TestRouter_Remediations_GDPR_S2S_RPC_Public_And_Allowlists(t *testing.T) {
 	defer mockPoloAI.Close()
 
 	mockOdoo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/polo/internal/v1/security/policy" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"company_id": 1, "ip_allowlist_cidrs": []string{}, "scim_enabled": true})
+			return
+		}
 		if r.URL.Path == "/polo/internal/v1/gdpr/erase" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"erasure_log_id": 88, "legacy_uuid": "erase-uuid-88", "total_records_erased": 4})
 			return

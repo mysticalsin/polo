@@ -1,17 +1,21 @@
 package realtime
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
 
 	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/auth"
 	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/odoo"
@@ -190,3 +194,125 @@ func TestHubRFPStreamSSE_CrossTenant404_And_CheckOrigin(t *testing.T) {
 		t.Fatalf("SEC-03 violation: cross-origin https://evil.attacker.com MUST be rejected by CheckOrigin")
 	}
 }
+
+func TestHubYjsDurablePostgreSQLHydrationAndFlush(t *testing.T) {
+	const s2sSecret = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+
+	var mu sync.Mutex
+	persisted := make(map[string]map[string]any)
+	// Seed an existing durable snapshot in Odoo PostgreSQL for doc-cold (simulating post-Redis-restart)
+	initialBytes := []byte("durable-crdt-state-v1")
+	persisted["7:doc-cold"] = map[string]any{
+		"doc_id":           "doc-cold",
+		"snapshot_b64":     base64.StdEncoding.EncodeToString(initialBytes),
+		"compacted_update": base64.StdEncoding.EncodeToString(initialBytes),
+		"state_vector":     "c3Y=",
+		"updates_merged":   5,
+	}
+	postDone := make(chan string, 8)
+
+	mockOdoo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		cid := r.Header.Get("X-Polo-Company-Id")
+		if r.URL.Path == "/polo/internal/v1/yjs/snapshot" {
+			switch r.Method {
+			case http.MethodGet:
+				docID := r.URL.Query().Get("doc_id")
+				mu.Lock()
+				rec, ok := persisted[cid+":"+docID]
+				mu.Unlock()
+				if !ok {
+					w.WriteHeader(http.StatusNotFound)
+					_ = json.NewEncoder(w).Encode(map[string]any{"error": "not found"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(rec)
+				return
+			case http.MethodPost:
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				docID, _ := body["doc_id"].(string)
+				mu.Lock()
+				persisted[cid+":"+docID] = body
+				mu.Unlock()
+				select {
+				case postDone <- docID:
+				default:
+				}
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockOdoo.Close()
+
+	oc := odoo.NewHTTPClient(odoo.ClientConfig{BaseURL: mockOdoo.URL, S2SSecret: s2sSecret})
+	hub := NewHub(nil, oc, "", nil)
+	hub.ConfigureSecurity(s2sSecret, nil, false)
+
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		actor := &auth.Actor{UserID: "banker-1", CompanyID: 7, CompanyUUID: "tenant-7"}
+		hub.HandleYjsSyncWS(w, r.WithContext(auth.WithActor(r.Context(), actor)))
+	}))
+	defer wsSrv.Close()
+
+	// 1. Cold room open hydrates from Odoo S2S PostgreSQL and delivers durable bytes to the client!
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http") + "/api/yjs-sync?docId=doc-cold"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial cold Yjs WS failed: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	msgType, payload, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected hydrated snapshot frame on cold room open, got err=%v", err)
+	}
+	if msgType != websocket.BinaryMessage || !bytes.Equal(payload, initialBytes) {
+		t.Fatalf("unexpected hydrated snapshot frame: type=%d payload=%q want=%q", msgType, payload, initialBytes)
+	}
+
+	// 2. Client edits the proposal and disconnects (last client) -> automatically persists durably to Odoo S2S!
+	delta := []byte("-edit-v2")
+	if err := conn.WriteMessage(websocket.BinaryMessage, delta); err != nil {
+		t.Fatalf("write delta failed: %v", err)
+	}
+	_ = conn.Close()
+
+	select {
+	case docID := <-postDone:
+		if docID != "doc-cold" {
+			t.Fatalf("expected persisted doc-cold, got %q", docID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for last-client disconnect durable flush to Odoo S2S")
+	}
+
+	// 3. Simulate full server/Redis restart with a brand-new Hub -> GetYjsSnapshot hydrates the updated state!
+	freshHub := NewHub(nil, oc, "", nil)
+	snap, ok := freshHub.GetYjsSnapshot(context.Background(), 7, "doc-cold")
+	if !ok || snap == nil {
+		t.Fatalf("fresh hub failed to hydrate durable snapshot from Odoo")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(snap.CompactedUpdate)
+	if err != nil || !bytes.Contains(decoded, delta) || !bytes.Contains(decoded, initialBytes) {
+		t.Fatalf("hydrated snapshot missing persisted edits: got %q err=%v", string(decoded), err)
+	}
+
+	// 4. Explicit FlushDocument helper persists cleanly to Odoo S2S
+	room := freshHub.getOrCreateYjsRoom("7:doc-flush", 7, "tenant-7", "doc-flush")
+	room.mu.Lock()
+	room.updates = append(room.updates, []byte("explicit-flush-data"))
+	room.mu.Unlock()
+	if err := freshHub.FlushDocument(context.Background(), 7, "doc-flush"); err != nil {
+		t.Fatalf("FlushDocument failed: %v", err)
+	}
+	mu.Lock()
+	_, savedFlush := persisted["7:doc-flush"]
+	mu.Unlock()
+	if !savedFlush {
+		t.Fatalf("FlushDocument did not persist doc-flush to Odoo S2S")
+	}
+}
+

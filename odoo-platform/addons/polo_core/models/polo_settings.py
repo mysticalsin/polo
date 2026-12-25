@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
+import ipaddress
 import json
 import logging
+import re
 import urllib.error
 import urllib.request
 
 from odoo import api, fields, models
+from odoo.exceptions import ValidationError
 
 from .fields_ext import BigIntField
 from .mixins import is_airgapped_mode, is_url_allowed_by_egress_policy, set_rls_company
@@ -107,6 +110,39 @@ class PoloOrgSettings(models.Model):
     appflowy_url = fields.Char(string='AppFlowy Workspace Embed URL')
     fx_last_sync_at = fields.Datetime(string='Last FX Sync At', readonly=True)
 
+    # Tenant Enterprise IAM & Network Security Policy
+    ip_allowlist_cidrs = fields.Text(
+        string='IP Allowlist CIDRs',
+        help='Newline- or comma-separated IPv4/IPv6 CIDR blocks permitted to access this tenant. '
+             'Leave empty to allow all source IP addresses.',
+    )
+    session_idle_timeout_minutes = fields.Integer(
+        string='Session Idle Timeout (Minutes)',
+        default=30,
+        help='Maximum idle session duration in minutes before requiring re-authentication.',
+    )
+    session_absolute_timeout_hours = fields.Integer(
+        string='Session Absolute Timeout (Hours)',
+        default=12,
+        help='Maximum absolute session lifetime in hours regardless of activity.',
+    )
+    require_mfa_for_approvals = fields.Boolean(
+        string='Require MFA for 4-Eyes Approvals',
+        default=False,
+        help='Require step-up MFA verification (amr/acr claim) on sensitive 4-eyes approval decisions.',
+    )
+    scim_enabled = fields.Boolean(
+        string='Enable SCIM 2.0 Provisioning',
+        default=False,
+        help='Allow tenant-scoped SCIM 2.0 identity provisioning and instant deprovisioning.',
+    )
+    oidc_group_role_map_json = fields.Text(
+        string='OIDC Group -> Polo Role Map (JSON)',
+        default='{}',
+        help='JSON object mapping external IdP/OIDC group names to Polo role codes '
+             '(e.g. {"Bank-Presales-Admins": "admin", "Bank-KAM": "kam"}).',
+    )
+
     _sql_constraints = [
         (
             'polo_org_settings_company_uniq',
@@ -114,6 +150,89 @@ class PoloOrgSettings(models.Model):
             'Only one settings record is allowed per company.',
         ),
     ]
+
+    @staticmethod
+    def _parse_cidrs_text(raw_text):
+        """Parse and normalize newline/comma-separated CIDRs using ipaddress.ip_network."""
+        if not raw_text:
+            return []
+        tokens = [tok.strip() for tok in re.split(r'[\n,;]+', str(raw_text)) if tok.strip()]
+        normalized = []
+        for tok in tokens:
+            try:
+                net = ipaddress.ip_network(tok, strict=False)
+            except ValueError as exc:
+                raise ValidationError(
+                    f"Invalid CIDR entry in IP allowlist: '{tok}' ({exc})."
+                ) from exc
+            cidr_str = str(net)
+            if cidr_str not in normalized:
+                normalized.append(cidr_str)
+        return normalized
+
+    @staticmethod
+    def _parse_oidc_group_role_map(raw_json):
+        """Validate and return OIDC group -> Polo role mapping dict."""
+        text = (raw_json or '{}').strip() or '{}'
+        try:
+            parsed = json.loads(text)
+        except ValueError as exc:
+            raise ValidationError(f'oidc_group_role_map_json must be valid JSON: {exc}') from exc
+        if not isinstance(parsed, dict):
+            raise ValidationError('oidc_group_role_map_json must be a JSON object mapping group -> role.')
+        cleaned = {}
+        for grp, role in parsed.items():
+            if not isinstance(grp, str) or not grp.strip():
+                raise ValidationError('OIDC group name keys in oidc_group_role_map_json must be non-empty strings.')
+            if not isinstance(role, str) or not role.strip():
+                raise ValidationError(f"Mapped Polo role for OIDC group '{grp}' must be a non-empty string.")
+            cleaned[grp.strip()] = role.strip()
+        return cleaned
+
+    @api.constrains('ip_allowlist_cidrs')
+    def _check_ip_allowlist_cidrs(self):
+        for rec in self:
+            if rec.ip_allowlist_cidrs:
+                self._parse_cidrs_text(rec.ip_allowlist_cidrs)
+
+    @api.constrains('oidc_group_role_map_json')
+    def _check_oidc_group_role_map_json(self):
+        for rec in self:
+            self._parse_oidc_group_role_map(rec.oidc_group_role_map_json)
+
+    @api.constrains('session_idle_timeout_minutes', 'session_absolute_timeout_hours')
+    def _check_session_timeouts(self):
+        for rec in self:
+            idle = rec.session_idle_timeout_minutes
+            if idle is not None and (idle < 1 or idle > 1440):
+                raise ValidationError('session_idle_timeout_minutes must be between 1 and 1440.')
+            abs_h = rec.session_absolute_timeout_hours
+            if abs_h is not None and (abs_h < 1 or abs_h > 720):
+                raise ValidationError('session_absolute_timeout_hours must be between 1 and 720.')
+
+    def get_ip_allowlist_cidrs(self):
+        self.ensure_one()
+        return self._parse_cidrs_text(self.ip_allowlist_cidrs)
+
+    def get_oidc_group_role_map(self):
+        self.ensure_one()
+        return self._parse_oidc_group_role_map(self.oidc_group_role_map_json)
+
+    def get_security_policy_dict(self):
+        """Return canonical tenant IAM & network security policy dict for S2S / Gateway consumption."""
+        self.ensure_one()
+        return {
+            'company_id': self.company_id.id,
+            'company_uuid': self.company_id.sudo().legacy_uuid,
+            'ip_allowlist_cidrs': self.get_ip_allowlist_cidrs(),
+            'session_idle_timeout_minutes': int(self.session_idle_timeout_minutes or 30),
+            'session_absolute_timeout_hours': int(self.session_absolute_timeout_hours or 12),
+            'require_mfa_for_approvals': bool(self.require_mfa_for_approvals),
+            'scim_enabled': bool(self.scim_enabled),
+            'oidc_group_role_map': self.get_oidc_group_role_map(),
+            'require_dual_control': bool(self.require_dual_control),
+            'deployment_mode': self.deployment_mode or 'saas_pooled',
+        }
 
     @api.model
     def cron_sync_exchange_rates(self):

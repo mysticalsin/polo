@@ -141,6 +141,25 @@ def check_odoo_xml(rep: LintReport) -> None:
             rep.error("ODOO18-XML", xml_file, "Legacy attrs= attribute forbidden in Odoo 18")
         if re.search(r"\bstates\s*=", text):
             rep.error("ODOO18-XML", xml_file, "Legacy states= attribute forbidden in Odoo 18")
+        # OWL 2 QWeb templates evaluate expressions against component `ctx`, NOT window globals:
+        # calling String(...), Number(...), Object.*, Math.*, JSON.* crashes at runtime with
+        # `TypeError: ctx.String is not a function` (caught empirically in live Chromium E2E).
+        if "/static/src/" in str(xml_file):
+            owl_expr_attrs = re.findall(
+                r'\bt-(?:esc|out|if|elif|foreach|set|model|att-[\w-]+|on-[\w.-]+)\s*=\s*"([^"]*)"',
+                text,
+            )
+            forbidden_global = re.compile(
+                r"\b(String|Number|Boolean|Object|Array|Math|JSON|Date|RegExp)\s*(?:\(|\.)"
+            )
+            for expr in owl_expr_attrs:
+                m = forbidden_global.search(expr)
+                if m:
+                    rep.error(
+                        "OWL-NO-GLOBALS",
+                        xml_file,
+                        f"OWL 2 template calls JS global `{m.group(1)}` inside `{expr[:60]}` (crashes at runtime as ctx.{m.group(1)})",
+                    )
 
 
 def check_sql_injection_ast(rep: LintReport) -> None:

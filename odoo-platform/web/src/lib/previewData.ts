@@ -656,3 +656,98 @@ export const PREVIEW_AUDIT_CHAIN_RESULT = {
   detail: 'All sequential SHA-256 links verified from genesis to head.',
 };
 
+export const PREVIEW_TENANT_KEYS = [
+  {
+    id: 'tk-3',
+    kid: 't1-v3',
+    keyVersion: 3,
+    kekProvider: 'vault_transit',
+    kekUri: 'vault://transit/keys/polo-tenant-1-kek',
+    dekFingerprint: '7c4e91a20b5f8831',
+    state: 'active' as const,
+    createdAt: '2026-12-01T08:00:00Z',
+  },
+  {
+    id: 'tk-2',
+    kid: 't1-v2',
+    keyVersion: 2,
+    kekProvider: 'vault_transit',
+    kekUri: 'vault://transit/keys/polo-tenant-1-kek',
+    dekFingerprint: '4a18d0c3f9e26b14',
+    state: 'rotated' as const,
+    createdAt: '2026-09-01T08:00:00Z',
+    rotatedAt: '2026-12-01T08:00:00Z',
+  },
+];
+
+export const PREVIEW_SECURITY_POLICY = {
+  ipAllowlist: ['10.24.0.0/16', '195.6.244.0/24', '172.16.40.0/22'],
+  ipAllowlistCount: 3,
+  sessionIdleTimeoutMinutes: 15,
+  mfaStepUpRequired: true,
+  scimEnabled: true,
+  scimProvisionedUsersCount: 48,
+  dualControlRequired: true,
+  updatedAt: '2026-12-20T14:30:00Z',
+};
+
+export const PREVIEW_SIEM_SINKS = [
+  {
+    id: 'siem-1',
+    name: 'Splunk Enterprise HEC (SOC Primary)',
+    sinkType: 'splunk_hec',
+    endpoint: 'https://siem.bank.internal:8088/services/collector',
+    enabled: true,
+    status: 'active' as const,
+    lastDeliveredAt: '2026-12-25T08:59:12Z',
+  },
+  {
+    id: 'siem-2',
+    name: 'Sovereign S3 WORM Archive',
+    sinkType: 's3_worm',
+    endpoint: 's3://bank-audit-worm-eu-west/polo/',
+    enabled: true,
+    status: 'active' as const,
+    lastDeliveredAt: '2026-12-25T08:55:00Z',
+  },
+];
+
+export const PREVIEW_AUDIT_BUNDLE = {
+  bundleId: 'bnd-20261225-001',
+  exportedAt: '2026-12-25T09:05:00Z',
+  companyId: 1,
+  entryCount: 1482,
+  chainValid: true,
+  headHash: '9f4a82c1d07e4b2aa194c7f08e31d845c21e0f1144b9a8d3c2e7615a9b0c4d12',
+  headSeq: 1482,
+  bundleSha256: '4d91a6e38f0c21b7e5490a3c8d1f6b2e9a4c7d0e1f2a3b4c5d6e7f8091a2b3c4',
+  format: 'json' as const,
+  filename: 'polo-audit-evidence-2026-12-25.json',
+  entries: [
+    {
+      chain_seq: 1481,
+      entry_uuid: 'aud-1481',
+      action: 'serum.publish_prod',
+      model_name: 'polo.serum.config.version',
+      occurred_at: '2026-12-25T08:40:00Z',
+    },
+    {
+      chain_seq: 1482,
+      entry_uuid: 'aud-1482',
+      action: 'approval.verified',
+      model_name: 'polo.approval.request',
+      occurred_at: '2026-12-25T08:58:00Z',
+    },
+  ],
+  certificate: {
+    algorithm: 'SHA-256-HASH-CHAIN-V1',
+    chainValid: true,
+    headHash: '9f4a82c1d07e4b2aa194c7f08e31d845c21e0f1144b9a8d3c2e7615a9b0c4d12',
+    headSeq: 1482,
+    entryCount: 1482,
+    bundleSha256: '4d91a6e38f0c21b7e5490a3c8d1f6b2e9a4c7d0e1f2a3b4c5d6e7f8091a2b3c4',
+    exportedAt: '2026-12-25T09:05:00Z',
+  },
+};
+
+

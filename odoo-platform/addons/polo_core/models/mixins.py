@@ -2,11 +2,42 @@
 import ipaddress
 import os
 import socket
+import urllib.request
 import uuid
 from urllib.parse import urlparse
 
 from odoo import api, fields, models
-from odoo.exceptions import AccessError
+from odoo.exceptions import AccessError, ValidationError
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Fail-closed urllib redirect handler blocking HTTP 301/302/303/307/308 SSRF redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValidationError(
+            f'Outbound HTTP {code} redirect to "{newurl}" is strictly blocked by SSRF policy.'
+        )
+
+
+_CGNAT_NETWORK = ipaddress.ip_network('100.64.0.0/10')
+
+
+def _is_non_public_ip(ip_obj):
+    if getattr(ip_obj, 'ipv4_mapped', None) is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    ):
+        return True
+    if ip_obj.version == 4 and ip_obj in _CGNAT_NETWORK:
+        return True
+    return False
+
 
 NON_HUMAN_ACTOR_TYPES = frozenset({
     'api',
@@ -127,21 +158,46 @@ def _ip_in_cidrs(ip_obj, cidr_list):
     return False
 
 
-def is_url_allowed_by_egress_policy(url, env=None, allow_internal_services=True):
-    """Enforce mode-aware outbound egress policy across Odoo addons.
+def _host_matches_allowlist(host, netloc, allow_entries):
+    host_l = (host or '').lower().strip()
+    netloc_l = (netloc or '').lower().strip()
+    for raw in allow_entries:
+        entry = raw.lower().strip()
+        if not entry:
+            continue
+        if ':' in entry and not entry.startswith('['):
+            if netloc_l == entry:
+                return True
+        elif host_l == entry or host_l.endswith('.' + entry):
+            return True
+    return False
+
+
+def is_url_allowed_by_egress_policy(
+    url,
+    env=None,
+    allow_internal_services=True,
+    extra_allowed_hosts_env=None,
+):
+    """Enforce mode-aware outbound egress & SSRF policy across Odoo addons.
 
     - `onprem_airgapped`: DENY all public routable IPs and cloud endpoints; ALLOW only
       loopback, cluster-internal service names (when `allow_internal_services=True`),
       or hosts/CIDRs explicitly listed in POLO_AIRGAP_ALLOWED_HOSTS / POLO_AIRGAP_ALLOWED_CIDRS.
-    - `saas_pooled` / `saas_silo`: Block link-local cloud metadata (169.254.169.254 /
-      metadata.google.internal) and non-EU api.moonshot.cn unless explicitly opted in.
+    - `saas_pooled` / `saas_silo`: Always block link-local cloud metadata and non-EU
+      api.moonshot.cn; when `allow_internal_services=False`, also strictly block loopback,
+      RFC1918 private, CGNAT, single-label cluster hosts, and DNS-resolved private IPs
+      (unless explicitly opted in via `extra_allowed_hosts_env`).
     """
     if not url or not isinstance(url, str):
         return False, 'Empty outbound URL.'
     parsed = urlparse(url.strip())
     if parsed.scheme not in ('http', 'https') or not parsed.hostname:
         return False, 'Outbound URL must use HTTP or HTTPS with a valid hostname.'
+    if parsed.username is not None or parsed.password is not None:
+        return False, 'Outbound URL must not contain embedded userinfo credentials.'
     host = parsed.hostname.lower().strip()
+    netloc = (parsed.netloc or '').lower().strip()
 
     # Always block cloud instance metadata endpoints in every mode
     if host in ('metadata.google.internal', 'metadata', 'instance-data', '169.254.169.254'):
@@ -158,11 +214,14 @@ def is_url_allowed_by_egress_policy(url, env=None, allow_internal_services=True)
     mode = get_deployment_mode(env)
     allowed_hosts = _parse_csv_env('POLO_AIRGAP_ALLOWED_HOSTS')
     allowed_cidrs = _parse_csv_env('POLO_AIRGAP_ALLOWED_CIDRS')
+    extra_allowed = _parse_csv_env(extra_allowed_hosts_env) if extra_allowed_hosts_env else []
 
     if mode == 'onprem_airgapped':
         if host in KNOWN_PUBLIC_CLOUD_HOSTS and host not in allowed_hosts:
             return False, f'Air-gap egress lock: public cloud host "{host}" is blocked.'
-        if any(host == ah or host.endswith('.' + ah) for ah in allowed_hosts):
+        if _host_matches_allowlist(host, netloc, allowed_hosts) or (
+            extra_allowed and _host_matches_allowlist(host, netloc, extra_allowed)
+        ):
             return True, None
         if host in ('localhost', 'localhost.localdomain') or host.endswith(
             ('.local', '.internal', '.svc.cluster.local', '.corp')
@@ -192,6 +251,30 @@ def is_url_allowed_by_egress_policy(url, env=None, allow_internal_services=True)
     # SaaS modes: block non-EU Moonshot endpoint unless explicitly opted in
     if host == 'api.moonshot.cn' and os.environ.get('POLO_ALLOW_NON_EU_LLM', '').lower() != 'true':
         return False, 'Non-EU LLM endpoint api.moonshot.cn blocked (set POLO_ALLOW_NON_EU_LLM=true to opt in).'
+
+    # SaaS SSRF protection for tenant-configurable outbound endpoints (SIEM, webhooks, external KMS)
+    if not allow_internal_services:
+        if extra_allowed and _host_matches_allowlist(host, netloc, extra_allowed):
+            return True, None
+        if host in ('localhost', 'localhost.localdomain') or host.endswith(
+            ('.local', '.internal', '.svc.cluster.local', '.localhost')
+        ):
+            return False, f'SSRF blocked: internal hostname "{host}" is forbidden in SaaS mode.'
+        if '.' not in host and literal_ip is None:
+            return False, f'SSRF blocked: single-label cluster hostname "{host}" is forbidden in SaaS mode.'
+        if literal_ip is not None:
+            if _is_non_public_ip(literal_ip):
+                return False, f'SSRF blocked: non-public IP "{host}" is forbidden in SaaS mode.'
+            return True, None
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == 'https' else 80), type=socket.SOCK_STREAM)
+            for info in infos:
+                resolved_ip = ipaddress.ip_address(info[4][0])
+                if _is_non_public_ip(resolved_ip):
+                    return False, f'SSRF blocked: "{host}" resolves to non-public IP "{resolved_ip}".'
+        except OSError:
+            # Unresolvable DNS fails closed at socket connect time if not mocked in tests
+            pass
 
     return True, None
 

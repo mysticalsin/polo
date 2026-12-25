@@ -79,6 +79,10 @@ type Config struct {
 	AirgapAllowedCIDRs      []string
 	AirgapAllowedHosts      []string
 	AICostCapDailyMicros    int64
+	TrustProxyHeaders       bool
+	TrustedProxyCIDRs       []string
+	EnrichmentWorkerEnabled bool
+	EnrichmentPollInterval  time.Duration
 	HTTPReadTimeout         time.Duration
 	HTTPWriteTimeout        time.Duration
 	HTTPIdleTimeout         time.Duration
@@ -187,6 +191,13 @@ func LoadFromLookup(lookup func(string) (string, bool)) (*Config, error) {
 		airgapHosts = []string{"ollama", "vllm", "hindsight", "odoo", "polo-engine", "polo-ai", "polo-gateway"}
 	}
 
+	enrichmentPoll := 15 * time.Second
+	if rawPoll := get("POLO_ENRICHMENT_POLL_INTERVAL_SEC"); rawPoll != "" {
+		if sec, err := strconv.Atoi(rawPoll); err == nil && sec >= 1 && sec <= 3600 {
+			enrichmentPoll = time.Duration(sec) * time.Second
+		}
+	}
+
 	cfg := &Config{
 		Environment:             env,
 		APIListenAddr:           apiAddr,
@@ -234,6 +245,10 @@ func LoadFromLookup(lookup func(string) (string, bool)) (*Config, error) {
 		AirgapAllowedCIDRs:      airgapCIDRs,
 		AirgapAllowedHosts:      airgapHosts,
 		AICostCapDailyMicros:    aiCostCap,
+		TrustProxyHeaders:       getBool(false, "POLO_TRUST_PROXY_HEADERS", "TRUST_PROXY_HEADERS"),
+		TrustedProxyCIDRs:       splitCSV(get("POLO_TRUSTED_PROXY_CIDRS", "TRUSTED_PROXY_CIDRS")),
+		EnrichmentWorkerEnabled: getBool(true, "POLO_ENRICHMENT_WORKER_ENABLED"),
+		EnrichmentPollInterval:  enrichmentPoll,
 		HTTPReadTimeout:         30 * time.Second,
 		HTTPWriteTimeout:        120 * time.Second,
 		HTTPIdleTimeout:         90 * time.Second,

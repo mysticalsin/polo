@@ -548,6 +548,61 @@
         <field name="view_mode">list,form</field>
     </record>
 
+    <!-- Outbound SIEM Sinks -->
+    <record id="view_polo_siem_sink_list" model="ir.ui.view">
+        <field name="name">polo.siem.sink.list</field>
+        <field name="model">polo.siem.sink</field>
+        <field name="arch" type="xml">
+            <list string="Outbound SIEM Sinks">
+                <field name="name"/>
+                <field name="sink_type"/>
+                <field name="endpoint_url"/>
+                <field name="min_severity"/>
+                <field name="enabled"/>
+                <field name="last_success_at"/>
+                <field name="consecutive_failures"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_siem_sink_form" model="ir.ui.view">
+        <field name="name">polo.siem.sink.form</field>
+        <field name="model">polo.siem.sink</field>
+        <field name="arch" type="xml">
+            <form string="Outbound SIEM Sink">
+                <header>
+                    <button name="action_test_sink" type="object" string="Send Test Event" class="btn-primary"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="name"/>
+                            <field name="sink_type"/>
+                            <field name="endpoint_url"/>
+                            <field name="min_severity"/>
+                            <field name="enabled"/>
+                        </group>
+                        <group>
+                            <field name="auth_token_env_var"/>
+                            <field name="secret_ref" password="True"/>
+                            <field name="last_success_at" readonly="1"/>
+                            <field name="consecutive_failures" readonly="1"/>
+                            <field name="auto_disabled_at" readonly="1"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                        </group>
+                    </group>
+                    <field name="last_error" readonly="1"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_siem_sink" model="ir.actions.act_window">
+        <field name="name">SIEM Sinks</field>
+        <field name="res_model">polo.siem.sink</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
     <!-- Menu Items wired to actions -->
     <menuitem id="menu_polo_analytics_reports" name="Reports" parent="polo_core.menu_polo_analytics_section" action="action_polo_analytics_report" sequence="10"/>
     <menuitem id="menu_polo_analytics_dashboards" name="Dashboards" parent="polo_core.menu_polo_analytics_section" action="action_polo_analytics_dashboard" sequence="20"/>
@@ -555,6 +610,7 @@
     <menuitem id="menu_polo_org_settings" name="Org Settings" parent="polo_core.menu_polo_governance_section" action="action_polo_org_settings" sequence="10" groups="polo_core.group_polo_admin"/>
     <menuitem id="menu_polo_approval_requests" name="4-Eyes Approvals" parent="polo_core.menu_polo_governance_section" action="action_polo_approval_request" sequence="15" groups="polo_core.group_polo_manager"/>
     <menuitem id="menu_polo_tenant_keys" name="Tenant BYOK Keys" parent="polo_core.menu_polo_governance_section" action="action_polo_tenant_key" sequence="18" groups="polo_core.group_polo_admin"/>
+    <menuitem id="menu_polo_siem_sinks" name="SIEM Sinks" parent="polo_core.menu_polo_governance_section" action="action_polo_siem_sink" sequence="19" groups="polo_core.group_polo_admin"/>
     <menuitem id="menu_polo_rbac_roles" name="RBAC Roles" parent="polo_core.menu_polo_governance_section" action="action_polo_rbac_role" sequence="20" groups="polo_core.group_polo_admin"/>
     <menuitem id="menu_polo_access_groups" name="Access Groups" parent="polo_core.menu_polo_governance_section" action="action_polo_access_group" sequence="25" groups="polo_core.group_polo_admin"/>
     <menuitem id="menu_polo_territories" name="Territories" parent="polo_core.menu_polo_governance_section" action="action_polo_territory" sequence="30"/>

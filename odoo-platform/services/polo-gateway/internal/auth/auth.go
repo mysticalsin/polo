@@ -246,9 +246,10 @@ func NormalizeRoleName(raw string) string {
 	return trimmed
 }
 
-// IsValidAPIScope returns true if scope is one of the 4 MCP base scopes (incl. 'kam') or 53 permissions.
+// IsValidAPIScope returns true if scope is one of the 4 MCP base scopes (incl. 'kam'),
+// the 'scim' provisioning scope, or one of the 53 canonical permissions.
 func IsValidAPIScope(scope string) bool {
-	return MCPBaseScopes[scope] || CanonicalPermissionSet[scope]
+	return MCPBaseScopes[scope] || CanonicalPermissionSet[scope] || scope == "scim"
 }
 
 // Actor represents the verified caller attached to every authenticated HTTP/MCP/WS request context.
@@ -269,6 +270,9 @@ type Actor struct {
 	APIKeyHash       string          `json:"apiKeyHash,omitempty"`
 	APIKeyScopes     map[string]bool `json:"apiKeyScopes,omitempty"`
 	AuthMethod       string          `json:"authMethod"` // api_key | clerk_jwt | entra_oidc | demo | dev_stub
+	MFAVerified      bool            `json:"mfaVerified"`
+	AuthMethods      []string        `json:"authMethods,omitempty"`
+	OIDCGroups       []string        `json:"oidcGroups,omitempty"`
 	AllowedCountries []string        `json:"allowedCountries"` // nil means unrestricted (scope_all=true)
 }
 
@@ -766,15 +770,19 @@ func (j *JWKSKeySet) Lookup(ctx context.Context, jwksURL, kid string) (any, erro
 
 // Authenticator unifies X-API-Key, Clerk JWKS, MS Entra OIDC, Fail-Closed Demo Bearer, and Loopback Dev Stub.
 type Authenticator struct {
-	Config      *config.Config
-	APIKeys     APIKeyVerifier
-	Identity    IdentityResolver
-	ClerkJWKS   *JWKSKeySet
-	EntraJWKS   *JWKSKeySet
-	AllowBearer bool // allow Authorization: Bearer polo_*/bidstack_* API key (true on MCP, optional on REST)
+	Config         *config.Config
+	APIKeys        APIKeyVerifier
+	Identity       IdentityResolver
+	ClerkJWKS      *JWKSKeySet
+	EntraJWKS      *JWKSKeySet
+	AllowBearer    bool // allow Authorization: Bearer polo_*/bidstack_* API key (true on MCP, optional on REST)
+	Redis          *redis.Client
+	Revocations    *UserRevocationStore
+	PolicyProvider SecurityPolicyProvider
+	Sessions       *SessionTracker
 }
 
-// NewAuthenticator creates a configured Authenticator.
+// NewAuthenticator creates a configured Authenticator with enterprise IAM revocation and session tracking.
 func NewAuthenticator(cfg *config.Config, keys APIKeyVerifier, identity IdentityResolver) *Authenticator {
 	return &Authenticator{
 		Config:      cfg,
@@ -783,7 +791,99 @@ func NewAuthenticator(cfg *config.Config, keys APIKeyVerifier, identity Identity
 		ClerkJWKS:   NewJWKSKeySet(),
 		EntraJWKS:   NewJWKSKeySet(),
 		AllowBearer: true,
+		Revocations: NewUserRevocationStore(nil),
+		Sessions:    NewSessionTracker(nil),
 	}
+}
+
+// ConfigureEnterpriseIAM attaches Redis, tenant security policy provider, revocation store, and session tracker.
+func (a *Authenticator) ConfigureEnterpriseIAM(rdb *redis.Client, policyProvider SecurityPolicyProvider) {
+	if a == nil {
+		return
+	}
+	a.Redis = rdb
+	a.PolicyProvider = policyProvider
+	if a.Revocations == nil {
+		a.Revocations = NewUserRevocationStore(rdb)
+	} else {
+		a.Revocations.Redis = rdb
+	}
+	if a.Sessions == nil {
+		a.Sessions = NewSessionTracker(rdb)
+	} else {
+		a.Sessions.Redis = rdb
+	}
+}
+
+// RevokeUser publishes an instant revocation entry (`tenant:{cid}:revoked_user:{uid}`),
+// clears active sessions, and invalidates cached identity records for the tenant.
+func (a *Authenticator) RevokeUser(ctx context.Context, companyID int, userRefs ...string) error {
+	if a == nil {
+		return nil
+	}
+	if a.Revocations == nil {
+		a.Revocations = NewUserRevocationStore(a.Redis)
+	}
+	err := a.Revocations.RevokeUser(ctx, companyID, userRefs...)
+	if a.Sessions != nil {
+		a.Sessions.ClearSession(ctx, companyID, userRefs...)
+	}
+	if inv, ok := a.Identity.(interface{ Invalidate(context.Context, int) }); ok {
+		inv.Invalidate(ctx, companyID)
+	}
+	return err
+}
+
+// UnrevokeUser clears revocation entries for a re-activated user and invalidates cached identity records.
+func (a *Authenticator) UnrevokeUser(ctx context.Context, companyID int, userRefs ...string) error {
+	if a == nil {
+		return nil
+	}
+	var err error
+	if a.Revocations != nil {
+		err = a.Revocations.UnrevokeUser(ctx, companyID, userRefs...)
+	}
+	if inv, ok := a.Identity.(interface{ Invalidate(context.Context, int) }); ok {
+		inv.Invalidate(ctx, companyID)
+	}
+	return err
+}
+
+// IsUserRevoked returns true if the actor has been deprovisioned/revoked.
+func (a *Authenticator) IsUserRevoked(ctx context.Context, companyID int, actor *Actor) bool {
+	if a == nil || actor == nil || actor.IsAPIKey {
+		return false
+	}
+	if a.Revocations == nil {
+		return false
+	}
+	return a.Revocations.IsRevoked(ctx, companyID, actor)
+}
+
+// AuthenticateSCIMBearer verifies Bearer or X-API-Key credentials for SCIM 2.0 endpoints,
+// enforcing that the caller holds an API key with "scim" or "admin" scope (never public).
+func (a *Authenticator) AuthenticateSCIMBearer(r *http.Request) (*Actor, int, error) {
+	if a == nil {
+		return nil, http.StatusUnauthorized, errors.New("authenticator unavailable")
+	}
+	rawKey := strings.TrimSpace(r.Header.Get("X-API-Key"))
+	if rawKey == "" {
+		authz := strings.TrimSpace(r.Header.Get("Authorization"))
+		if strings.HasPrefix(authz, "Bearer ") || strings.HasPrefix(authz, "bearer ") {
+			rawKey = strings.TrimSpace(authz[7:])
+		}
+	}
+	if rawKey == "" {
+		return nil, http.StatusUnauthorized, errors.New("SCIM Bearer API key required")
+	}
+	actor, err := a.authenticateAPIKey(r.Context(), rawKey)
+	if err != nil || actor == nil {
+		return nil, http.StatusUnauthorized, errors.New("invalid or expired SCIM API key")
+	}
+	if !actor.APIKeyScopes["scim"] && !actor.APIKeyScopes["admin"] {
+		return nil, http.StatusForbidden, errors.New(`SCIM API key requires "scim" or "admin" scope`)
+	}
+	return actor, http.StatusOK, nil
 }
 
 // Authenticate inspects request credentials in strict priority order and returns the resolved Actor.
@@ -992,6 +1092,16 @@ func (a *Authenticator) authenticateJWT(ctx context.Context, rawToken string) (*
 		companyID = int(cid)
 	}
 
+	authMethods, mfaVerified := ExtractAuthMethods(claims)
+	oidcGroups := ExtractOIDCGroups(claims)
+
+	var oidcGroupRoleMap map[string]string
+	if a.PolicyProvider != nil {
+		if pol, err := a.PolicyProvider.GetPolicy(ctx, companyID); err == nil && pol != nil {
+			oidcGroupRoleMap = pol.OIDCGroupRoleMap
+		}
+	}
+
 	if a.Identity != nil {
 		resolved, err := a.Identity.ResolveUser(ctx, sub, email, companyID)
 		if err != nil || resolved == nil {
@@ -1001,17 +1111,26 @@ func (a *Authenticator) authenticateJWT(ctx context.Context, rawToken string) (*
 			return nil, errors.New("identity resolution returned empty actor (fail-closed)")
 		}
 		resolved.AuthMethod = authMethod
+		resolved.AuthMethods = authMethods
+		resolved.MFAVerified = mfaVerified
+		if len(oidcGroups) > 0 {
+			resolved.OIDCGroups = append([]string(nil), oidcGroups...)
+		}
+		// Refresh tenant policy using resolved companyID if different from JWT hint
+		if a.PolicyProvider != nil && resolved.CompanyID > 0 && resolved.CompanyID != companyID {
+			if pol, err := a.PolicyProvider.GetPolicy(ctx, resolved.CompanyID); err == nil && pol != nil {
+				oidcGroupRoleMap = pol.OIDCGroupRoleMap
+			}
+		}
+		if len(oidcGroupRoleMap) > 0 {
+			SyncRolesFromOIDCGroups(resolved, oidcGroups, oidcGroupRoleMap)
+		}
 		return resolved, nil
 	}
 	if a.Config != nil && a.Config.IsProduction() {
 		return nil, errors.New("identity resolver is required in production (fail-closed)")
 	}
 
-	roleClaim, _ := claims["role"].(string)
-	role := NormalizeRoleName(roleClaim)
-	if role == "" {
-		role = "Read-Only"
-	}
 	name, _ := claims["name"].(string)
 	if name == "" {
 		name = email
@@ -1025,6 +1144,40 @@ func (a *Authenticator) authenticateJWT(ctx context.Context, rawToken string) (*
 			}
 		}
 	}
+
+	// Security invariant: when tenant oidc_group_role_map is active, NEVER trust raw unmapped
+	// JWT role strings — map strictly via oidc_group_role_map (defaulting to Read-Only).
+	var roles []string
+	var perms map[string]bool
+	var isAdmin bool
+	if len(oidcGroupRoleMap) > 0 {
+		mapped := MapOIDCGroupsToPoloRoles(oidcGroups, oidcGroupRoleMap)
+		if len(mapped) == 0 {
+			roles = []string{"Read-Only"}
+			perms = permissionsForRole("Read-Only")
+		} else {
+			roles = mapped
+			perms = make(map[string]bool)
+			for _, mr := range mapped {
+				for _, p := range CanonicalRolePermissions[mr] {
+					perms[p] = true
+				}
+				if mr == "Admin" {
+					isAdmin = true
+				}
+			}
+		}
+	} else {
+		roleClaim, _ := claims["role"].(string)
+		role := NormalizeRoleName(roleClaim)
+		if role == "" {
+			role = "Read-Only"
+		}
+		roles = []string{role}
+		perms = permissionsForRole(role)
+		isAdmin = role == "Admin"
+	}
+
 	return &Actor{
 		UserID:           sub,
 		UserUUID:         sub,
@@ -1032,11 +1185,14 @@ func (a *Authenticator) authenticateJWT(ctx context.Context, rawToken string) (*
 		Name:             name,
 		CompanyID:        companyID,
 		CompanyUUID:      fmt.Sprintf("company-%d", companyID),
-		Roles:            []string{role},
-		Permissions:      permissionsForRole(role),
-		IsAdmin:          role == "Admin",
+		Roles:            roles,
+		Permissions:      perms,
+		IsAdmin:          isAdmin,
 		IsAPIKey:         false,
 		AuthMethod:       authMethod,
+		MFAVerified:      mfaVerified,
+		AuthMethods:      authMethods,
+		OIDCGroups:       oidcGroups,
 		AllowedCountries: allowedCountries,
 	}, nil
 }
@@ -1052,6 +1208,12 @@ func (a *Authenticator) authenticateDevStub(r *http.Request, devUser string) *Ac
 			companyID = n
 		}
 	}
+	odooUID := 2
+	if rawUID := strings.TrimSpace(r.Header.Get("X-Dev-Odoo-Uid")); rawUID != "" {
+		if n, err := strconv.Atoi(rawUID); err == nil && n > 0 {
+			odooUID = n
+		}
+	}
 	var countries []string
 	if rawCountries := strings.TrimSpace(r.Header.Get("X-Dev-Countries")); rawCountries != "" {
 		parts := strings.Split(rawCountries, ",")
@@ -1062,10 +1224,15 @@ func (a *Authenticator) authenticateDevStub(r *http.Request, devUser string) *Ac
 			}
 		}
 	}
+	var authMethods []string
+	var mfaVerified bool
+	if rawAMR := strings.TrimSpace(r.Header.Get("X-Dev-AMR")); rawAMR != "" {
+		authMethods, mfaVerified = ExtractAuthMethods(jwt.MapClaims{"amr": rawAMR})
+	}
 	return &Actor{
 		UserID:           devUser,
 		UserUUID:         devUser,
-		OdooUID:          2,
+		OdooUID:          odooUID,
 		Email:            devUser + "@polo.local",
 		Name:             "Dev " + devUser,
 		CompanyID:        companyID,
@@ -1075,6 +1242,8 @@ func (a *Authenticator) authenticateDevStub(r *http.Request, devUser string) *Ac
 		IsAdmin:          role == "Admin",
 		IsAPIKey:         false,
 		AuthMethod:       "dev_stub",
+		MFAVerified:      mfaVerified,
+		AuthMethods:      authMethods,
 		AllowedCountries: countries,
 	}
 }
@@ -1141,7 +1310,9 @@ func ValidateAPIKeyMintRequest(caller *Actor, requestedScopes []string) ([]strin
 			continue
 		}
 		requiredPerm := scope
-		if mapped, ok := MCPScopeRequiredPermissions[scope]; ok {
+		if scope == "scim" {
+			requiredPerm = "users:write"
+		} else if mapped, ok := MCPScopeRequiredPermissions[scope]; ok {
 			requiredPerm = mapped
 		}
 		// Subset check against caller's actual granted permissions map (not wildcard admin bypass!).
@@ -1154,12 +1325,17 @@ func ValidateAPIKeyMintRequest(caller *Actor, requestedScopes []string) ([]strin
 	return normalized, nil
 }
 
-// RequireAuth middleware enforces valid authentication and stores Actor in context.
+// RequireAuth middleware enforces valid authentication, rejects immediately deprovisioned users
+// (`tenant:{cid}:revoked_user:{uid}` -> 401 user_deprovisioned), and stores Actor in context.
 func (a *Authenticator) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		actor, err := a.Authenticate(r)
 		if err != nil {
 			writeAuthError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			return
+		}
+		if !actor.IsAPIKey && a.IsUserRevoked(r.Context(), actor.CompanyID, actor) {
+			writeAuthError(w, http.StatusUnauthorized, "user_deprovisioned", ErrUserDeprovisioned.Error())
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithActor(r.Context(), actor)))

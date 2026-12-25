@@ -7,15 +7,20 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../App';
 import { ToastProvider } from '../components/Toaster';
+import { ApiError, isOfflinePreviewEnabled, poloApi } from '../lib/api';
 import { I18nProvider } from '../lib/i18n';
 import {
   PREVIEW_ACCOUNTS,
   PREVIEW_APPROVALS,
+  PREVIEW_AUDIT_BUNDLE,
   PREVIEW_AUDIT_CHAIN_RESULT,
   PREVIEW_KAM,
   PREVIEW_RFP_WORKSPACE,
+  PREVIEW_SECURITY_POLICY,
   PREVIEW_SERUM,
+  PREVIEW_SIEM_SINKS,
   PREVIEW_SYSTEM_POSTURE,
+  PREVIEW_TENANT_KEYS,
 } from '../lib/previewData';
 import { ThemeProvider } from '../lib/theme';
 import { AccountsCockpitPage } from '../pages/AccountsCockpitPage';
@@ -52,6 +57,7 @@ describe('Enterprise Bank UX & Design-Engineering Craft Contracts', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    window.history.replaceState({}, '', '/');
   });
 
   it('enforces 4-Eyes Poka-Yoke: disables Approve when currentUserId === makerUserId and enables for independent Checker', () => {
@@ -381,5 +387,350 @@ describe('Enterprise Bank UX & Design-Engineering Craft Contracts', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /Account 360° Cockpit/i })).toBeInTheDocument();
     });
+  });
+
+  it('parses getApprovalRequests from BOTH live Go Gateway {"data": [...]} and {"requests": [...]} envelopes', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonRes({
+          data: [
+            {
+              id: 42,
+              action_type: 'gdpr.erasure',
+              target_model: 'res.partner',
+              status: 'pending',
+              reason: 'DPO Ticket #2026-42 erasure mandate',
+              maker_user_id: 101,
+              maker_name: 'Claire Moreau',
+              checker_user_id: null,
+              payload_sha256: 'abc123def456',
+              payload_json: '{"email":"subject@bank.eu"}',
+              created_at: '2026-12-25T10:00:00Z',
+            },
+          ],
+          count: 1,
+          currentUserId: 101,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          requests: [
+            {
+              id: 'apr-legacy-9',
+              actionType: 'serum.publish_prod',
+              summary: 'Promote Model Router v13',
+              status: 'pending',
+              reason: 'Validated sovereign fallback policy',
+              makerUserId: 204,
+              makerName: 'Nadia Benali',
+              payloadSha256: '998877665544',
+              createdAt: '2026-12-25T11:00:00Z',
+            },
+          ],
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const fromDataEnvelope = await poloApi.getApprovalRequests();
+    expect(fromDataEnvelope).toHaveLength(1);
+    expect(fromDataEnvelope[0]).toMatchObject({
+      id: '42',
+      actionType: 'gdpr.erasure',
+      makerUserId: 101,
+      makerName: 'Claire Moreau',
+      payloadSha256: 'abc123def456',
+      payloadPreview: { email: 'subject@bank.eu' },
+    });
+    expect(fromDataEnvelope[0].checkerUserId).toBeUndefined();
+
+    const fromRequestsEnvelope = await poloApi.getApprovalRequests();
+    expect(fromRequestsEnvelope).toHaveLength(1);
+    expect(fromRequestsEnvelope[0]).toMatchObject({
+      id: 'apr-legacy-9',
+      actionType: 'serum.publish_prod',
+      summary: 'Promote Model Router v13',
+      makerUserId: 204,
+    });
+  });
+
+  it('honors live mode (surfaces real API errors with zero silent fake fallbacks) and supports opt-in ?preview=1 offline mode', async () => {
+    expect(isOfflinePreviewEnabled()).toBe(false);
+
+    // 1. Live HTTP 500 error MUST throw ApiError and render honest role="alert" with Retry (NEVER Airbus/BNP fake data)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () =>
+        jsonRes({ error: 'database_unavailable', message: 'PostgreSQL pool exhausted' }, 500),
+      ),
+    );
+
+    await expect(poloApi.getAccounts()).rejects.toThrow(ApiError);
+
+    const { unmount } = renderWithProviders(<AccountsCockpitPage />, ['/accounts']);
+    await waitFor(() => {
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(/PostgreSQL pool exhausted/i);
+      expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Airbus Defence & Space SAS/i)).not.toBeInTheDocument();
+    unmount();
+
+    // 2. Live network error MUST also throw ApiError (never silently return PREVIEW_OPPORTUNITIES)
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    await expect(poloApi.getOpportunities()).rejects.toThrow(/Failed to fetch/i);
+
+    // 3. Explicit opt-in `?preview=1` returns offline preview immediately with zero network calls
+    window.history.replaceState({}, '', '/?preview=1');
+    expect(isOfflinePreviewEnabled()).toBe(true);
+    const previewFetchSpy = vi.fn();
+    vi.stubGlobal('fetch', previewFetchSpy);
+    const previewAccounts = await poloApi.getAccounts();
+    expect(previewAccounts).toEqual(PREVIEW_ACCOUNTS);
+    expect(previewFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('normalizes sparse snake_case live Go Gateway payloads across all 7 workspace endpoints without TypeError', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.includes('/dashboard/executive')) {
+        return jsonRes({ currency: 'EUR', activeBidsCount: 0, stageBreakdown: null, recentActivity: null });
+      }
+      if (u.includes('/accounts')) {
+        return jsonRes({
+          data: [
+            {
+              id: 77,
+              legacy_uuid: 'acc-live-77',
+              name: 'Société Générale CIB',
+              website: 'https://wholesale.banking.societegenerale.com',
+              country_id: [75, 'France'],
+              country_code: 'FR',
+              account_tier: false,
+              kam_status: false,
+            },
+          ],
+          count: 1,
+        });
+      }
+      if (u.includes('/opportunities/opp-99/bid-score')) {
+        return jsonRes({ data: [] });
+      }
+      if (u.includes('/opportunities')) {
+        return jsonRes({
+          data: [
+            {
+              id: 99,
+              legacy_uuid: 'opp-live-99',
+              opp_code: 'OPP-0099',
+              name: 'Core Treasury Modernization',
+              partner_id: [77, 'Société Générale CIB'],
+              stage_key: 's2_sent',
+              probability: 45,
+              expected_revenue: 500000,
+              value_micros: false,
+            },
+          ],
+          count: 1,
+        });
+      }
+      if (u.includes('/bid-workspaces/ws-live')) {
+        return jsonRes({
+          workspace: {
+            id: 14,
+            name: 'SG Treasury RFP',
+            lead_id: [99, 'OPP-0099'],
+            status: 'in_progress',
+          },
+          requirements: [],
+        });
+      }
+      if (u.includes('/kam/workspace')) {
+        return jsonRes({
+          accounts: [
+            {
+              id: 77,
+              name: 'Société Générale CIB',
+              account_tier: 'key',
+              kam_owner_model: 'presales_driven',
+              director_sponsor_id: false,
+            },
+          ],
+          initiatives: null,
+          drafts: null,
+          handoffs: null,
+          prospections: null,
+        });
+      }
+      if (u.includes('/serum/control-plane')) {
+        return jsonRes({
+          activeEnvironment: 'production',
+          versions: [
+            {
+              id: 3,
+              config_key: 'agents',
+              version_number: 2,
+              status: 'published',
+              config_json: '{"maxConcurrency":4}',
+              change_reason: 'Initial prod policy',
+              write_date: '2026-12-25',
+            },
+          ],
+          invocations: null,
+          connectors: [{ id: 1, connector_key: 'gmail', passed: true, tested_at: '2026-12-24T12:00:00Z' }],
+          mcpTools: [{ name: 'opportunities.list', scope: 'read', group: 'Core & Presales', serumEnabled: true }],
+        });
+      }
+      return jsonRes({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const dash = await poloApi.getDashboard();
+    expect(dash.stageBreakdown).toEqual([]);
+    expect(dash.recentActivity).toEqual([]);
+
+    const accounts = await poloApi.getAccounts();
+    expect(accounts[0]).toMatchObject({
+      id: '77',
+      odooPartnerId: 77,
+      name: 'Société Générale CIB',
+      accountTier: 'standard',
+      kamStatus: 'identified',
+      provenanceFields: [],
+      contracts: [],
+      governanceMeetings: [],
+      crossSell: [],
+      signals: [],
+    });
+
+    const opps = await poloApi.getOpportunities();
+    expect(opps[0]).toMatchObject({
+      oppCode: 'OPP-0099',
+      accountName: 'Société Générale CIB',
+      valueMicros: '500000000000',
+      winProbabilityMl: 45,
+      decisionUnit: [],
+      competitors: [],
+    });
+
+    const score = await poloApi.getBidScore('opp-99');
+    expect(score.opportunityId).toBe('opp-99');
+    expect(score.memosHistory).toEqual([]);
+
+    const ws = await poloApi.getRfpWorkspace('ws-live');
+    expect(ws.pipelineStages).toHaveLength(10);
+    expect(ws.reviewIssues).toEqual([]);
+    expect(ws.bidFacts).toEqual([]);
+
+    const kam = await poloApi.getKamWorkspace();
+    expect(kam.accounts).toHaveLength(1);
+    expect(kam.initiatives).toEqual([]);
+    expect(kam.drafts).toEqual([]);
+    expect(kam.handoffs).toEqual([]);
+    expect(kam.prospections).toEqual([]);
+
+    const serum = await poloApi.getSerumControlPlane();
+    expect(serum.versions[0]).toMatchObject({
+      surface: 'agents',
+      version: 2,
+      configJson: { maxConcurrency: 4 },
+    });
+    expect(serum.invocations).toEqual([]);
+    expect(serum.connectors[0].within30Days).toBe(true);
+  });
+
+  it('triggers Signed Audit Evidence Bundle download, rotates BYOK DEK via confirmation dialog, and displays IAM & SIEM posture in SerumGovernancePage', async () => {
+    const createObjectUrlSpy = vi.fn().mockReturnValue('blob:polo-audit-bundle-test');
+    const revokeObjectUrlSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createObjectUrlSpy,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: revokeObjectUrlSpy,
+      configurable: true,
+      writable: true,
+    });
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const fetchMock = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/serum/control-plane')) return jsonRes({ data: PREVIEW_SERUM });
+      if (u.includes('/system/posture')) {
+        return jsonRes({ ...PREVIEW_SYSTEM_POSTURE, isAdmin: true });
+      }
+      if (u.includes('/approvals')) return jsonRes({ data: PREVIEW_APPROVALS });
+      if (u.includes('/tenant-keys/rotate') && init?.method === 'POST') {
+        return jsonRes({
+          data: {
+            id: 'tk-4',
+            kid: 't1-v4',
+            key_version: 4,
+            kek_provider: 'vault_transit',
+            dek_fingerprint: 'aa11bb22cc33dd44',
+            state: 'active',
+          },
+        });
+      }
+      if (u.includes('/tenant-keys')) {
+        return jsonRes({ data: PREVIEW_TENANT_KEYS });
+      }
+      if (u.includes('/security/policy')) {
+        return jsonRes({ data: PREVIEW_SECURITY_POLICY });
+      }
+      if (u.includes('/siem/sinks')) {
+        return jsonRes({ data: PREVIEW_SIEM_SINKS });
+      }
+      if (u.includes('/audit-logs/export-bundle')) {
+        return jsonRes({ data: PREVIEW_AUDIT_BUNDLE });
+      }
+      return jsonRes({ ok: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithProviders(<SerumGovernancePage />, ['/serum']);
+
+    // 1. Verify BYOK Tenant Encryption Keys + Enterprise IAM & SIEM Posture strip render live data
+    await waitFor(() => {
+      expect(screen.getByTestId('byok-active-kid')).toHaveTextContent('t1-v3');
+      expect(screen.getByTestId('byok-kek-provider')).toHaveTextContent(/HashiCorp Vault Transit/i);
+      expect(screen.getByTestId('byok-key-version')).toHaveTextContent(/v3/i);
+      expect(screen.getByTestId('posture-ip-allowlist')).toHaveTextContent(/3 CIDR Rules/i);
+      expect(screen.getByTestId('posture-session-timeout')).toHaveTextContent(/15 min/i);
+      expect(screen.getByTestId('posture-mfa-status')).toHaveTextContent(/Enforced/i);
+      expect(screen.getByTestId('posture-scim-status')).toHaveTextContent(/Active/i);
+      expect(screen.getByTestId('posture-siem-sinks')).toHaveTextContent(/2 Active/i);
+    });
+
+    // 2. Download Signed Audit Evidence Bundle triggers GET /api/v1/audit-logs/export-bundle & Blob download
+    fireEvent.click(screen.getByTestId('download-audit-bundle-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('audit-bundle-digest')).toHaveTextContent(
+        new RegExp(PREVIEW_AUDIT_BUNDLE.bundleSha256.slice(0, 16), 'i'),
+      );
+    });
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:polo-audit-bundle-test');
+
+    // 3. Rotate DEK opens confirmation dialog, enforces >=15-char reason, calls POST /api/v1/tenant-keys/rotate
+    fireEvent.click(screen.getByTestId('rotate-dek-btn'));
+    const confirmRotateBtn = screen.getByRole('button', { name: /Confirm DEK Rotation/i });
+    expect(confirmRotateBtn).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Incident \/ Audit Reason/i), {
+      target: { value: 'CHG-2026-4410 Quarterly BYOK key rotation' },
+    });
+    expect(confirmRotateBtn).not.toBeDisabled();
+    fireEvent.click(confirmRotateBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('byok-active-kid')).toHaveTextContent('t1-v4');
+      expect(screen.getByTestId('byok-key-version')).toHaveTextContent(/v4/i);
+    });
+    const rotateCall = fetchMock.mock.calls.find(
+      ([u, init]) => String(u).includes('/tenant-keys/rotate') && (init as RequestInit)?.method === 'POST',
+    );
+    expect(rotateCall).toBeTruthy();
   });
 });

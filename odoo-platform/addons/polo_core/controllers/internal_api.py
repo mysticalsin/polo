@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
 import os
+import re
 import time
 
-from odoo import http
+from odoo import SUPERUSER_ID, fields, http
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.http import Response, request
 
@@ -169,17 +171,18 @@ class PoloInternalApiController(http.Controller):
     def _resolve_company(self, body):
         Company = request.env['res.company'].sudo()
         header_cid = (request.httprequest.headers.get('X-Polo-Company-Id') or '').strip()
+        company = Company.browse()
         if body.get('company_uuid'):
             company = Company.search([('legacy_uuid', '=', body['company_uuid'])], limit=1)
-        elif body.get('company_id'):
+        if not company and body.get('company_id'):
             company = Company.browse(int(body['company_id'])).exists()
-        elif request.httprequest.args.get('company_id'):
+        if not company and request.httprequest.args.get('company_id'):
             company = Company.browse(int(request.httprequest.args.get('company_id'))).exists()
-        elif header_cid.isdigit():
+        if not company and header_cid.isdigit():
             company = Company.browse(int(header_cid)).exists()
-        elif header_cid:
+        if not company and header_cid:
             company = Company.search([('legacy_uuid', '=', header_cid)], limit=1)
-        else:
+        if not company:
             company = request.env.company
         if company:
             set_rls_company(request.env, company.id)
@@ -187,13 +190,14 @@ class PoloInternalApiController(http.Controller):
 
     def _resolve_actor_user(self, body):
         Users = request.env['res.users'].sudo()
+        actor = Users.browse()
         if body.get('actor_user_uuid'):
-            return Users.search([('legacy_uuid', '=', body['actor_user_uuid'])], limit=1)
-        if body.get('actor_clerk_user_id'):
-            return Users.search([('clerk_user_id', '=', body['actor_clerk_user_id'])], limit=1)
-        if body.get('actor_user_id'):
-            return Users.browse(int(body['actor_user_id'])).exists()
-        return Users.browse()
+            actor = Users.search([('legacy_uuid', '=', body['actor_user_uuid'])], limit=1)
+        if not actor and body.get('actor_clerk_user_id'):
+            actor = Users.search([('clerk_user_id', '=', body['actor_clerk_user_id'])], limit=1)
+        if not actor and body.get('actor_user_id'):
+            actor = Users.browse(int(body['actor_user_id'])).exists()
+        return actor
 
     def _serialize_approval_request(self, rec):
         return {
@@ -258,19 +262,23 @@ class PoloInternalApiController(http.Controller):
         )
         head = request.env.cr.fetchone()
         request.env.cr.execute(
-            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+            "SELECT current_user::text, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
         )
-        role_row = request.env.cr.fetchone() or (False, False)
+        role_row = request.env.cr.fetchone() or ('', False, False)
         request.env.cr.execute(
             "SELECT COALESCE(current_setting('app.current_company_id', true), '')"
         )
         rls_guc = request.env.cr.fetchone()[0]
+        dep_mode = get_deployment_mode(request.env)
+        env_dual = (os.environ.get('POLO_REQUIRE_DUAL_CONTROL') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+        effective_dual = bool(env_dual or (settings and settings.require_dual_control))
 
         return self._json_response({
             'company_id': company.id,
             'company_uuid': company.legacy_uuid,
-            'deployment_mode': get_deployment_mode(request.env),
-            'require_dual_control': bool(settings.require_dual_control) if settings else False,
+            'deployment_mode': dep_mode,
+            'airgap_egress_locked': dep_mode == 'onprem_airgapped',
+            'require_dual_control': effective_dual,
             'dual_control_threshold_micros': int(settings.dual_control_threshold_micros) if settings else 500_000_000_000,
             'ai_cost_cap_daily_micros': int(settings.ai_cost_cap_daily_micros) if settings else 50_000_000,
             'pending_approvals': pending_approvals,
@@ -279,9 +287,10 @@ class PoloInternalApiController(http.Controller):
             'audit_chain_head_seq': int(head[0]) if head else 0,
             'audit_chain_head_hash': (head[1] or '').strip() if head else '0' * 64,
             'rls_guc_company_id': rls_guc,
-            'rls_enforced': bool(not role_row[0] and not role_row[1]),
-            'pg_user_is_superuser': bool(role_row[0]),
-            'pg_user_bypass_rls': bool(role_row[1]),
+            'rls_enforced': bool(not role_row[1] and not role_row[2]),
+            'pg_current_user': role_row[0],
+            'pg_user_is_superuser': bool(role_row[1]),
+            'pg_user_bypass_rls': bool(role_row[2]),
         })
 
     @http.route('/polo/internal/v1/whoami', type='http', auth='none', methods=['POST'], csrf=False)
@@ -808,3 +817,821 @@ class PoloInternalApiController(http.Controller):
             'updated': updated_count,
             'id_map': id_map,
         })
+
+    # ------------------------------------------------------------------
+    # Enterprise IAM, Security Policy, SIEM, SCIM, Yjs, Enrichment & KMS
+    # ------------------------------------------------------------------
+
+    _SCIM_ROLE_TO_GROUP = {
+        'admin': 'polo_core.group_polo_admin',
+        'manager': 'polo_core.group_polo_manager',
+        'sales_manager': 'polo_core.group_polo_manager',
+        'executive': 'polo_core.group_polo_manager',
+        'gam': 'polo_core.group_polo_gam',
+        'kam': 'polo_core.group_polo_kam',
+        'presales': 'polo_core.group_polo_bid_manager',
+        'customer_success': 'polo_core.group_polo_cs',
+        'service_desk': 'polo_core.group_polo_cs',
+        'account_executive': 'polo_core.group_polo_user',
+        'sales': 'polo_core.group_polo_user',
+        'sdr': 'polo_core.group_polo_user',
+        'finance': 'polo_core.group_polo_user',
+        'read_only': 'polo_core.group_polo_viewer',
+        'external_partner': 'polo_core.group_polo_viewer',
+    }
+
+    _ENRICHMENT_SAFE_PARTNER_FIELDS = frozenset({
+        'website',
+        'phone',
+        'street',
+        'city',
+        'zip',
+        'comment',
+        'industry_id',
+        'country_id',
+    })
+
+    def _serialize_scim_user(self, user):
+        email_val = user.email or user.login or ''
+        return {
+            'id': str(user.id),
+            'user_id': user.id,
+            'legacy_uuid': user.legacy_uuid,
+            'company_id': user.company_id.id if user.company_id else None,
+            'userName': user.login,
+            'externalId': user.clerk_user_id or None,
+            'displayName': user.name,
+            'name': {'formatted': user.name},
+            'emails': [{'value': email_val, 'primary': True}] if email_val else [],
+            'active': bool(user.active),
+            'polo_role_code': user.polo_role_code or 'read_only',
+            'roles': user.polo_rbac_role_ids.mapped('code'),
+            'schemas': ['urn:ietf:params:scim:schemas:core:2.0:User'],
+        }
+
+    def _resolve_scim_role_code(self, body, company):
+        role_code = (body.get('polo_role_code') or body.get('role') or '').strip().lower()
+        candidates = []
+        for key in ('roles', 'groups'):
+            raw_list = body.get(key)
+            if isinstance(raw_list, list):
+                candidates.extend(raw_list)
+        if not role_code and candidates:
+            settings = request.env['polo.org.settings'].sudo().search(
+                [('company_id', '=', company.id)], limit=1
+            )
+            grp_map = settings.get_oidc_group_role_map() if settings else {}
+            for item in candidates:
+                name = item.get('value') or item.get('display') if isinstance(item, dict) else str(item)
+                cleaned = str(name or '').strip()
+                if not cleaned:
+                    continue
+                if cleaned.lower() in self._SCIM_ROLE_TO_GROUP:
+                    role_code = cleaned.lower()
+                    break
+                mapped = grp_map.get(cleaned)
+                if mapped and mapped.lower() in self._SCIM_ROLE_TO_GROUP:
+                    role_code = mapped.lower()
+                    break
+        if role_code and role_code not in self._SCIM_ROLE_TO_GROUP:
+            raise ValidationError(f"Unsupported or disallowed SCIM polo_role_code: '{role_code}'.")
+        return role_code or 'read_only'
+
+    def _scim_group_ids_for_role(self, role_code):
+        base_user_grp = request.env.ref('base.group_user')
+        polo_grp_xmlid = self._SCIM_ROLE_TO_GROUP.get(role_code, 'polo_core.group_polo_viewer')
+        polo_grp = request.env.ref(polo_grp_xmlid)
+        return [base_user_grp.id, polo_grp.id]
+
+    def _deprovision_scim_user(self, company, user, reason='SCIM instant deprovisioning'):
+        """Deactivate tenant user, immediately revoke all their API keys, and log WORM audit event."""
+        s2s_env = request.env(user=SUPERUSER_ID)
+        set_rls_company(s2s_env, company.id)
+        now = fields.Datetime.now()
+        user.with_env(s2s_env).write({'active': False})
+
+        keys = s2s_env['polo.api.key'].with_context(active_test=False).search([
+            ('company_id', '=', company.id),
+            ('created_by_id', '=', user.id),
+            ('revoked_at', '=', False),
+        ])
+        revoked_prefixes = keys.mapped('key_prefix')
+        if keys:
+            keys.write({'revoked_at': now})
+
+        s2s_env['polo.audit.log'].record(
+            company_id=company.id,
+            actor_user_id=None,
+            actor_ref='system:scim',
+            action='scim.user.deprovisioned',
+            model_name='res.users',
+            res_id=user.id,
+            legacy_uuid=user.legacy_uuid,
+            payload={
+                'user_id': user.id,
+                'login': user.login,
+                'revoked_api_keys': len(keys),
+                'revoked_key_prefixes': revoked_prefixes,
+                'reason': reason,
+            },
+        )
+        return len(keys)
+
+    @http.route('/polo/internal/v1/security/policy', type='http', auth='none', methods=['GET'], csrf=False)
+    def security_policy(self, **kwargs):
+        """Return tenant IAM, IP allowlist, session timeout, MFA, SCIM, and OIDC mapping policy."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        company = self._resolve_company(body)
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+
+        settings = request.env['polo.org.settings'].sudo().search(
+            [('company_id', '=', company.id)], limit=1
+        )
+        if settings:
+            return self._json_response(settings.get_security_policy_dict(), status=200)
+        return self._json_response({
+            'company_id': company.id,
+            'company_uuid': company.legacy_uuid,
+            'ip_allowlist_cidrs': [],
+            'session_idle_timeout_minutes': 30,
+            'session_absolute_timeout_hours': 12,
+            'require_mfa_for_approvals': False,
+            'scim_enabled': False,
+            'oidc_group_role_map': {},
+            'require_dual_control': False,
+            'deployment_mode': get_deployment_mode(request.env),
+        }, status=200)
+
+    @http.route('/polo/internal/v1/audit/export-bundle', type='http', auth='none', methods=['POST'], csrf=False, readonly=False)
+    def audit_export_bundle(self, **kwargs):
+        """Export cryptographically signed canonical JSONL audit evidence bundle for target company."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        company = self._resolve_company(body)
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+
+        actor_type = str(body.get('actor_type') or 'human').strip().lower()
+        actor = self._resolve_actor_user(body)
+        if not actor or actor_type in ('api', 'api_key', 'bot', 'agent', 'system', 'mcp'):
+            return self._json_response(
+                {'error': 'Signed audit evidence bundle export strictly requires an authenticated human actor.'},
+                status=403,
+            )
+        if company not in actor.company_ids and company != actor.company_id:
+            return self._json_response({'error': 'Actor does not belong to target company.'}, status=403)
+        audit_model = (
+            request.env['polo.audit.log']
+            .with_user(actor)
+            .with_company(company)
+            .with_context(polo_actor_type='human')
+        )
+
+        try:
+            bundle = audit_model.export_evidence_bundle(
+                company_id=company.id,
+                since=body.get('since') or body.get('from'),
+                until=body.get('until') or body.get('to'),
+                limit=body.get('limit', 5000),
+            )
+        except AccessError as exc:
+            return self._json_response({'error': str(exc)}, status=403)
+        except (ValidationError, UserError) as exc:
+            return self._json_response({'error': str(exc)}, status=400)
+        return self._json_response(bundle, status=200)
+
+    @http.route('/polo/internal/v1/siem/sinks', type='http', auth='none', methods=['GET'], csrf=False)
+    def siem_list_sinks(self, **kwargs):
+        """List company-scoped outbound SIEM sink metadata (never exposing raw auth tokens)."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        company = self._resolve_company(body)
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+
+        domain = [('company_id', '=', company.id)]
+        enabled_only = (request.httprequest.args.get('enabled_only') or '').strip().lower()
+        if enabled_only in ('1', 'true', 'yes'):
+            domain.append(('enabled', '=', True))
+        sinks = request.env['polo.siem.sink'].sudo().search(domain, order='name asc, id asc')
+        return self._json_response({
+            'company_id': company.id,
+            'data': [s.serialize_metadata() for s in sinks],
+            'count': len(sinks),
+        }, status=200)
+
+    @http.route('/polo/internal/v1/siem/dispatch', type='http', auth='none', methods=['POST'], csrf=False, readonly=False)
+    def siem_dispatch(self, **kwargs):
+        """Dispatch an audit log record or synthetic event to active company SIEM sinks."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        company = self._resolve_company(body)
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+
+        audit_target = None
+        if body.get('audit_log_id'):
+            audit_target = request.env['polo.audit.log'].sudo().search([
+                ('id', '=', int(body['audit_log_id'])),
+                ('company_id', '=', company.id),
+            ], limit=1)
+            if not audit_target:
+                return self._json_response({'error': 'Audit log entry not found in company scope.'}, status=404)
+        elif body.get('entry_uuid'):
+            audit_target = request.env['polo.audit.log'].sudo().search([
+                ('entry_uuid', '=', str(body['entry_uuid'])),
+                ('company_id', '=', company.id),
+            ], limit=1)
+            if not audit_target:
+                return self._json_response({'error': 'Audit log entry_uuid not found in company scope.'}, status=404)
+        elif isinstance(body.get('event'), dict):
+            ev = dict(body['event'])
+            ev['company_id'] = company.id
+            audit_target = ev
+        else:
+            return self._json_response({'error': 'audit_log_id, entry_uuid, or event object is required.'}, status=400)
+
+        sink_domain = [('company_id', '=', company.id), ('enabled', '=', True)]
+        if body.get('sink_id'):
+            sink_domain = [('company_id', '=', company.id), ('id', '=', int(body['sink_id']))]
+        sinks = request.env['polo.siem.sink'].sudo().search(sink_domain, order='id asc')
+        if body.get('sink_id') and not sinks:
+            return self._json_response({'error': 'SIEM sink not found in company scope.'}, status=404)
+
+        results = []
+        dispatched_count = 0
+        failed_count = 0
+        for sink in sinks:
+            res = sink.dispatch_event(audit_target, raise_on_error=False)
+            results.append(res)
+            if res.get('dispatched'):
+                dispatched_count += 1
+            elif not res.get('skipped'):
+                failed_count += 1
+
+        return self._json_response({
+            'company_id': company.id,
+            'dispatched_count': dispatched_count,
+            'failed_count': failed_count,
+            'results': results,
+        }, status=200)
+
+    def _assert_scim_enabled(self, company):
+        settings = request.env['polo.org.settings'].sudo().search(
+            [('company_id', '=', company.id)], limit=1
+        )
+        if not settings or not settings.scim_enabled:
+            return self._json_response(
+                {'error': 'SCIM 2.0 provisioning is disabled for this tenant. Enable scim_enabled in Polo Org Settings.'},
+                status=403,
+            )
+        return None
+
+    @http.route('/polo/internal/v1/scim/users', type='http', auth='none', methods=['GET', 'POST'], csrf=False, readonly=False)
+    def scim_users_collection(self, **kwargs):
+        """Tenant-scoped SCIM 2.0 user list and provisioning endpoint."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        company = self._resolve_company(body)
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+        scim_err = self._assert_scim_enabled(company)
+        if scim_err:
+            return scim_err
+
+        s2s_env = request.env(user=SUPERUSER_ID)
+        Users = s2s_env['res.users'].with_context(active_test=False)
+
+        if request.httprequest.method == 'GET':
+            domain = [
+                ('company_id', '=', company.id),
+                ('login', 'not in', ('__system__', 'public', 'default', 'portaltemplate')),
+            ]
+            scim_filter = (request.httprequest.args.get('filter') or '').strip()
+            if scim_filter:
+                m_user = re.match(r'^userName\s+eq\s+"([^"]+)"$', scim_filter, re.I)
+                m_ext = re.match(r'^externalId\s+eq\s+"([^"]+)"$', scim_filter, re.I)
+                m_act = re.match(r'^active\s+eq\s+(true|false)$', scim_filter, re.I)
+                if m_user:
+                    domain.append(('login', '=ilike', m_user.group(1)))
+                elif m_ext:
+                    domain.append(('clerk_user_id', '=', m_ext.group(1)))
+                elif m_act:
+                    domain.append(('active', '=', m_act.group(1).lower() == 'true'))
+            if request.httprequest.args.get('userName'):
+                domain.append(('login', '=ilike', request.httprequest.args.get('userName').strip()))
+            if request.httprequest.args.get('externalId'):
+                domain.append(('clerk_user_id', '=', request.httprequest.args.get('externalId').strip()))
+
+            start_index = max(1, int(request.httprequest.args.get('startIndex', 1)))
+            count = max(1, min(int(request.httprequest.args.get('count', 100)), 200))
+            total = Users.search_count(domain)
+            recs = Users.search(domain, offset=start_index - 1, limit=count, order='id asc')
+            resources = [self._serialize_scim_user(u) for u in recs]
+            return self._json_response({
+                'schemas': ['urn:ietf:params:scim:api:messages:2.0:ListResponse'],
+                'totalResults': total,
+                'itemsPerPage': len(resources),
+                'startIndex': start_index,
+                'Resources': resources,
+                'data': resources,
+            }, status=200)
+
+        # POST: Create tenant-scoped user
+        login = (body.get('userName') or body.get('login') or '').strip()
+        if not login:
+            emails = body.get('emails') or []
+            if isinstance(emails, list) and emails and isinstance(emails[0], dict):
+                login = str(emails[0].get('value') or '').strip()
+        if not login:
+            return self._json_response({'error': 'userName (or login/email) is required.'}, status=400)
+
+        if Users.search([('login', '=ilike', login)], limit=1):
+            return self._json_response({'error': f"User '{login}' already exists."}, status=409)
+
+        display_name = (body.get('displayName') or body.get('name') or '').strip()
+        if isinstance(body.get('name'), dict):
+            name_obj = body['name']
+            display_name = (
+                name_obj.get('formatted')
+                or ' '.join(p for p in (name_obj.get('givenName'), name_obj.get('familyName')) if p)
+                or display_name
+            ).strip()
+        if not display_name:
+            display_name = login
+
+        try:
+            role_code = self._resolve_scim_role_code(body, company)
+        except ValidationError as exc:
+            return self._json_response({'error': str(exc)}, status=400)
+
+        email_val = (body.get('email') or '').strip()
+        if not email_val and isinstance(body.get('emails'), list) and body['emails']:
+            first_em = body['emails'][0]
+            email_val = (first_em.get('value') if isinstance(first_em, dict) else str(first_em) or '').strip()
+        if not email_val and '@' in login:
+            email_val = login
+
+        external_id = (body.get('externalId') or body.get('clerk_user_id') or '').strip() or False
+        is_active = bool(body.get('active', True))
+        group_ids = self._scim_group_ids_for_role(role_code)
+        rbac_role = request.env['polo.rbac.role'].sudo().search([
+            ('code', '=', role_code),
+            '|', ('company_id', '=', False), ('company_id', '=', company.id),
+        ], limit=1)
+
+        create_vals = {
+            'name': display_name,
+            'login': login,
+            'email': email_val or False,
+            'clerk_user_id': external_id,
+            'active': is_active,
+            'company_id': company.id,
+            'company_ids': [(6, 0, [company.id])],
+            'groups_id': [(6, 0, group_ids)],
+            'polo_role_code': role_code,
+        }
+        if rbac_role:
+            create_vals['polo_rbac_role_ids'] = [(6, 0, [rbac_role.id])]
+
+        try:
+            user = Users.with_context(no_reset_password=True).with_company(company).create(create_vals)
+        except Exception as exc:
+            return self._json_response({'error': str(exc)}, status=400)
+
+        request.env['polo.audit.log'].sudo().record(
+            company_id=company.id,
+            actor_user_id=None,
+            actor_ref='system:scim',
+            action='scim.user.created',
+            model_name='res.users',
+            res_id=user.id,
+            legacy_uuid=user.legacy_uuid,
+            payload={
+                'user_id': user.id,
+                'login': user.login,
+                'polo_role_code': role_code,
+                'active': is_active,
+            },
+        )
+        return self._json_response(self._serialize_scim_user(user), status=201)
+
+    @http.route(
+        '/polo/internal/v1/scim/users/<int:user_id>',
+        type='http',
+        auth='none',
+        methods=['GET', 'PUT', 'PATCH', 'DELETE'],
+        csrf=False,
+        readonly=False,
+    )
+    def scim_user_item(self, user_id, **kwargs):
+        """Tenant-scoped SCIM 2.0 single-user GET, PUT/PATCH update, and instant DELETE deprovisioning."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        company = self._resolve_company(body)
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+        scim_err = self._assert_scim_enabled(company)
+        if scim_err:
+            return scim_err
+
+        s2s_env = request.env(user=SUPERUSER_ID)
+        Users = s2s_env['res.users'].with_context(active_test=False)
+        user = Users.browse(int(user_id)).exists()
+        if not user or user.company_id.id != company.id:
+            return self._json_response({'error': 'User not found in target company scope.'}, status=404)
+
+        method = request.httprequest.method
+        if method == 'GET':
+            return self._json_response(self._serialize_scim_user(user), status=200)
+
+        if user.id in (1, 2) or (user.login or '').strip().lower() in ('__system__', 'public', 'default', 'portaltemplate'):
+            return self._json_response({'error': 'System identity accounts cannot be mutated via SCIM.'}, status=403)
+
+        if method == 'DELETE':
+            revoked_count = self._deprovision_scim_user(company, user, reason='SCIM DELETE deprovisioning')
+            return self._json_response({
+                'deprovisioned': True,
+                'user_id': user.id,
+                'active': False,
+                'revoked_api_keys': revoked_count,
+            }, status=200)
+
+        # PUT / PATCH: parse flat fields and optional RFC 7644 Operations[]
+        updates = {}
+        effective_body = dict(body)
+        if isinstance(body.get('Operations'), list):
+            for op in body['Operations']:
+                if not isinstance(op, dict):
+                    continue
+                op_name = str(op.get('op') or 'replace').strip().lower()
+                path = str(op.get('path') or '').strip().lower()
+                val = op.get('value')
+                if op_name in ('replace', 'add'):
+                    if not path and isinstance(val, dict):
+                        effective_body.update(val)
+                    elif path == 'active':
+                        effective_body['active'] = bool(val)
+                    elif path in ('displayname', 'name.formatted'):
+                        effective_body['displayName'] = str(val or '').strip()
+                    elif path == 'username':
+                        effective_body['userName'] = str(val or '').strip()
+                    elif path == 'externalid':
+                        effective_body['externalId'] = str(val or '').strip()
+                    elif path in ('polo_role_code', 'role'):
+                        effective_body['polo_role_code'] = str(val or '').strip()
+
+        if effective_body.get('displayName'):
+            updates['name'] = str(effective_body['displayName']).strip()
+        elif isinstance(effective_body.get('name'), str) and effective_body['name'].strip():
+            updates['name'] = effective_body['name'].strip()
+        elif isinstance(effective_body.get('name'), dict) and effective_body['name'].get('formatted'):
+            updates['name'] = str(effective_body['name']['formatted']).strip()
+
+        if effective_body.get('userName'):
+            updates['login'] = str(effective_body['userName']).strip()
+        if effective_body.get('email'):
+            updates['email'] = str(effective_body['email']).strip()
+        elif isinstance(effective_body.get('emails'), list) and effective_body['emails']:
+            first_em = effective_body['emails'][0]
+            em = first_em.get('value') if isinstance(first_em, dict) else str(first_em)
+            if em:
+                updates['email'] = str(em).strip()
+        if 'externalId' in effective_body:
+            updates['clerk_user_id'] = str(effective_body['externalId'] or '').strip() or False
+
+        if any(k in effective_body for k in ('polo_role_code', 'role', 'roles', 'groups')):
+            try:
+                role_code = self._resolve_scim_role_code(effective_body, company)
+            except ValidationError as exc:
+                return self._json_response({'error': str(exc)}, status=400)
+            updates['polo_role_code'] = role_code
+            updates['groups_id'] = [(6, 0, self._scim_group_ids_for_role(role_code))]
+            rbac_role = request.env['polo.rbac.role'].sudo().search([
+                ('code', '=', role_code),
+                '|', ('company_id', '=', False), ('company_id', '=', company.id),
+            ], limit=1)
+            if rbac_role:
+                updates['polo_rbac_role_ids'] = [(6, 0, [rbac_role.id])]
+
+        deprovisioning = False
+        if 'active' in effective_body:
+            target_active = bool(effective_body['active'])
+            updates['active'] = target_active
+            if not target_active:
+                deprovisioning = True
+
+        if updates:
+            try:
+                user.write(updates)
+            except Exception as exc:
+                return self._json_response({'error': str(exc)}, status=400)
+
+        revoked_count = 0
+        if deprovisioning:
+            revoked_count = self._deprovision_scim_user(company, user, reason=f'SCIM {method} active=false')
+        else:
+            request.env['polo.audit.log'].sudo().record(
+                company_id=company.id,
+                actor_user_id=None,
+                actor_ref='system:scim',
+                action='scim.user.updated',
+                model_name='res.users',
+                res_id=user.id,
+                legacy_uuid=user.legacy_uuid,
+                payload={
+                    'user_id': user.id,
+                    'login': user.login,
+                    'updated_fields': sorted(updates.keys()),
+                },
+            )
+
+        payload = self._serialize_scim_user(user)
+        if deprovisioning:
+            payload['revoked_api_keys'] = revoked_count
+        return self._json_response(payload, status=200)
+
+    @http.route('/polo/internal/v1/yjs/snapshot', type='http', auth='none', methods=['GET', 'POST'], csrf=False, readonly=False)
+    def yjs_snapshot(self, **kwargs):
+        """Read or durably upsert a tenant-scoped compacted Yjs CRDT snapshot in polo_yjs_documents."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        company = self._resolve_company(body)
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+
+        YjsDoc = request.env['polo.yjs.document'].sudo().with_company(company)
+
+        if request.httprequest.method == 'GET':
+            doc_id = (
+                request.httprequest.args.get('doc_id')
+                or request.httprequest.args.get('docId')
+                or ''
+            ).strip()
+            if not doc_id:
+                return self._json_response({'error': 'doc_id query parameter is required.'}, status=400)
+            rec = YjsDoc.get_snapshot(company.id, doc_id)
+            if not rec:
+                return self._json_response({'error': 'Yjs snapshot not found.'}, status=404)
+            return self._json_response(rec.serialize_snapshot(), status=200)
+
+        doc_id = (body.get('doc_id') or body.get('docId') or '').strip()
+        state_b64 = body.get('state_b64')
+        if state_b64 is None:
+            state_b64 = body.get('compacted_update')
+        if state_b64 is None:
+            state_b64 = body.get('snapshot_b64')
+        state_vector_b64 = body.get('state_vector_b64')
+        if state_vector_b64 is None:
+            state_vector_b64 = body.get('state_vector')
+        if not doc_id or state_b64 is None:
+            return self._json_response({'error': 'doc_id and state_b64 are required.'}, status=400)
+
+        actor = self._resolve_actor_user(body)
+        updated_by_id = actor.id if actor else (body.get('updated_by_id') or None)
+        try:
+            rec = YjsDoc.upsert_snapshot(
+                company_id=company.id,
+                doc_id=doc_id,
+                state_b64=state_b64,
+                updated_by_id=updated_by_id,
+                state_vector_b64=state_vector_b64,
+            )
+        except ValidationError as exc:
+            return self._json_response({'error': str(exc)}, status=400)
+        return self._json_response(rec.serialize_snapshot(), status=200)
+
+    @http.route('/polo/internal/v1/enrichment/claim-next', type='http', auth='none', methods=['POST'], csrf=False, readonly=False)
+    def enrichment_claim_next(self, **kwargs):
+        """Atomically claim the next queued polo.account.enrichment job using FOR UPDATE SKIP LOCKED."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        company = self._resolve_company(body)
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+        if 'polo.account.enrichment' not in request.env:
+            return self._json_response({'error': 'polo_account_intel addon is not installed.'}, status=501)
+
+        request.env.cr.execute(
+            """
+            SELECT id
+              FROM polo_account_enrichment
+             WHERE company_id = %s
+               AND active = TRUE
+               AND payload_json IS NOT NULL
+               AND payload_json LIKE %s
+               AND (payload_json::jsonb ->> 'status') = 'queued'
+             ORDER BY fetched_at ASC, id ASC
+             LIMIT 1
+             FOR UPDATE SKIP LOCKED
+            """,
+            (company.id, '{%'),
+        )
+        row = request.env.cr.fetchone()
+        if not row:
+            return self._json_response({'claimed': False, 'job': None}, status=200)
+
+        rec = request.env['polo.account.enrichment'].sudo().with_company(company).browse(row[0])
+        try:
+            payload = json.loads(rec.payload_json or '{}')
+            if not isinstance(payload, dict):
+                payload = {}
+        except ValueError:
+            payload = {}
+
+        claimed_at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        payload['status'] = 'running'
+        payload['claimed_at'] = claimed_at
+        if body.get('worker_id'):
+            payload['worker_id'] = str(body['worker_id']).strip()
+
+        rec.write({'payload_json': json.dumps(payload, sort_keys=True)})
+        partner = rec.partner_id
+        return self._json_response({
+            'claimed': True,
+            'job': {
+                'id': rec.id,
+                'legacy_uuid': rec.legacy_uuid,
+                'company_id': rec.company_id.id,
+                'partner_id': partner.id,
+                'partner_name': partner.name,
+                'company_name': partner.name,
+                'partner_website': partner.website or '',
+                'website': payload.get('website') or partner.website or '',
+                'domain': payload.get('domain') or partner.website or '',
+                'country_code': payload.get('country_code') or (partner.country_id.code if partner.country_id else ''),
+                'industry': payload.get('industry') or (partner.industry_id.name if partner.industry_id else ''),
+                'target_url': payload.get('target_url') or '',
+                'provider': rec.provider,
+                'source_trust': rec.source_trust,
+                'status': 'running',
+                'claimed_at': claimed_at,
+                'payload': payload,
+            },
+        }, status=200)
+
+    @http.route(
+        '/polo/internal/v1/enrichment/<int:job_id>/complete',
+        type='http',
+        auth='none',
+        methods=['POST'],
+        csrf=False,
+        readonly=False,
+    )
+    def enrichment_complete(self, job_id, **kwargs):
+        """Record completion or failure of a claimed polo.account.enrichment job strictly in company scope."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        company = self._resolve_company(body)
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+        if 'polo.account.enrichment' not in request.env:
+            return self._json_response({'error': 'polo_account_intel addon is not installed.'}, status=501)
+
+        rec = request.env['polo.account.enrichment'].sudo().with_company(company).search([
+            ('id', '=', int(job_id)),
+            ('company_id', '=', company.id),
+        ], limit=1)
+        if not rec:
+            return self._json_response({'error': 'Enrichment job not found in company scope.'}, status=404)
+
+        status_val = str(body.get('status') or 'completed').strip().lower()
+        if status_val not in ('completed', 'failed'):
+            return self._json_response({'error': "status must be 'completed' or 'failed'."}, status=400)
+
+        try:
+            payload = json.loads(rec.payload_json or '{}')
+            if not isinstance(payload, dict):
+                payload = {}
+        except ValueError:
+            payload = {}
+
+        if isinstance(body.get('payload'), dict):
+            payload.update(body['payload'])
+        completed_at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        payload['status'] = status_val
+        payload['completed_at'] = completed_at
+        if body.get('error'):
+            payload['error'] = str(body['error'])[:1000]
+
+        write_vals = {
+            'payload_json': json.dumps(payload, sort_keys=True),
+            'fetched_at': fields.Datetime.now(),
+        }
+        if 'confidence_bps' in body and body['confidence_bps'] is not None:
+            write_vals['confidence_bps'] = int(body['confidence_bps'])
+        if 'annual_revenue_micros' in body and body['annual_revenue_micros'] is not None:
+            write_vals['annual_revenue_micros'] = int(body['annual_revenue_micros'])
+        if body.get('provider'):
+            write_vals['provider'] = str(body['provider']).strip()
+        if body.get('source_trust') in ('internal', 'external'):
+            write_vals['source_trust'] = body['source_trust']
+
+        try:
+            rec.write(write_vals)
+        except ValidationError as exc:
+            return self._json_response({'error': str(exc)}, status=400)
+
+        if status_val == 'completed' and isinstance(body.get('partner_updates'), dict) and rec.partner_id:
+            safe_partner_vals = {
+                k: v
+                for k, v in body['partner_updates'].items()
+                if k in self._ENRICHMENT_SAFE_PARTNER_FIELDS and v is not None
+            }
+            if safe_partner_vals:
+                rec.partner_id.sudo().write(safe_partner_vals)
+
+        request.env['polo.audit.log'].sudo().record(
+            company_id=company.id,
+            actor_user_id=None,
+            actor_ref='system:enrichment_worker',
+            action=f'enrichment.job.{status_val}',
+            model_name='polo.account.enrichment',
+            res_id=rec.id,
+            legacy_uuid=rec.legacy_uuid,
+            payload={
+                'job_id': rec.id,
+                'partner_id': rec.partner_id.id,
+                'provider': rec.provider,
+                'status': status_val,
+                'confidence_bps': rec.confidence_bps,
+            },
+        )
+        return self._json_response({
+            'id': rec.id,
+            'legacy_uuid': rec.legacy_uuid,
+            'company_id': company.id,
+            'partner_id': rec.partner_id.id,
+            'status': status_val,
+            'confidence_bps': rec.confidence_bps,
+            'completed_at': completed_at,
+        }, status=200)
+
+    @http.route('/polo/internal/v1/tenant-keys', type='http', auth='none', methods=['GET'], csrf=False)
+    def tenant_keys_list(self, **kwargs):
+        """List non-sensitive tenant BYOK key metadata (NEVER returns wrapped or raw DEK!)."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        company = self._resolve_company(body)
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+
+        keys = request.env['polo.tenant.key'].sudo().search(
+            [('company_id', '=', company.id)],
+            order='key_version desc, id desc',
+        )
+        return self._json_response({
+            'company_id': company.id,
+            'data': [k.serialize_metadata() for k in keys],
+            'count': len(keys),
+        }, status=200)
+
+    @http.route('/polo/internal/v1/tenant-keys/rotate', type='http', auth='none', methods=['POST'], csrf=False, readonly=False)
+    def tenant_keys_rotate(self, **kwargs):
+        """Rotate active tenant BYOK key (strictly requires authenticated human Polo Admin actor)."""
+        body, err_resp = self._authenticate_s2s()
+        if err_resp:
+            return err_resp
+        actor = self._resolve_actor_user(body)
+        if not actor:
+            return self._json_response({'error': 'Authenticated human Polo Administrator is required.'}, status=403)
+        company = self._resolve_company(body) or actor.company_id
+        if not company:
+            return self._json_response({'error': 'Company not found.'}, status=404)
+        if company not in actor.company_ids and company != actor.company_id:
+            return self._json_response({'error': 'Actor does not belong to target company.'}, status=403)
+
+        actor_ctx = {
+            'polo_actor_type': body.get('actor_type', 'human'),
+            'polo_api_key_id': body.get('actor_api_key_id'),
+        }
+        try:
+            new_key = (
+                request.env['polo.tenant.key']
+                .with_user(actor)
+                .with_company(company)
+                .with_context(**actor_ctx)
+                .action_rotate_key(
+                    company_id=company.id,
+                    kek_provider=body.get('kek_provider') or 'local_kek',
+                    kek_uri=body.get('kek_uri'),
+                )
+            )
+        except AccessError as exc:
+            return self._json_response({'error': str(exc)}, status=403)
+        except (ValidationError, UserError) as exc:
+            return self._json_response({'error': str(exc)}, status=400)
+
+        return self._json_response(new_key.serialize_metadata(), status=201)

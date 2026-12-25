@@ -4,8 +4,12 @@ import {
   Check,
   CheckCircle2,
   Download,
+  FileCheck2,
+  KeyRound,
   Lock,
   Plug,
+  Radio,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -19,6 +23,7 @@ import { formatMicros } from '../lib/micros';
 import type {
   ApprovalRequestItem,
   AuditChainVerificationResult,
+  AuditEvidenceBundle,
   SerumControlPlaneData,
   SerumSurfaceKey,
 } from '../lib/types';
@@ -37,6 +42,49 @@ const SERUM_SURFACES: ReadonlyArray<{ key: SerumSurfaceKey; label: string }> = [
   { key: 'evals_quality_gates', label: 'Evals & Gates' },
   { key: 'dust_mcp_gateway', label: 'MCP Gateway' },
 ];
+
+const KEK_PROVIDER_LABELS: Record<string, string> = {
+  local_kek: 'Local KEK (AES-256-GCM)',
+  vault_transit: 'HashiCorp Vault Transit',
+  aws_kms: 'AWS KMS BYOK',
+  azure_kv: 'Azure Key Vault BYOK',
+  pkcs11_hsm: 'On-Prem PKCS#11 HSM',
+};
+
+function formatKekProvider(provider: string): string {
+  return KEK_PROVIDER_LABELS[provider] ?? provider;
+}
+
+function downloadAuditBundleArtifact(bundle: AuditEvidenceBundle): void {
+  if (typeof document === 'undefined' || typeof Blob === 'undefined') return;
+  const isJsonl = bundle.format === 'jsonl' && Boolean(bundle.jsonl);
+  const content = isJsonl
+    ? `${JSON.stringify({ _type: 'audit_chain_certificate', ...bundle.certificate })}\n${bundle.jsonl}`
+    : JSON.stringify(
+        {
+          bundleId: bundle.bundleId,
+          exportedAt: bundle.exportedAt,
+          certificate: bundle.certificate,
+          entries: bundle.entries,
+        },
+        null,
+        2,
+      );
+  const mimeType = isJsonl ? 'application/x-ndjson;charset=utf-8' : 'application/json;charset=utf-8';
+  const blob = new Blob([content], { type: mimeType });
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = bundle.filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  if (typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(href);
+  }
+}
 
 export interface FourEyesApprovalQueueProps {
   approvals: readonly ApprovalRequestItem[];
@@ -183,8 +231,26 @@ export const SerumGovernancePage: React.FC = () => {
     setData: setApprovalsData,
   } = usePoloQuery('approvals', (signal) => poloApi.getApprovalRequests(signal));
   const { data: posture } = usePoloQuery('posture', (signal) => poloApi.getSystemPosture(signal));
+  const {
+    data: tenantKeysData,
+    setData: setTenantKeysData,
+    error: tenantKeysError,
+    reload: reloadTenantKeys,
+  } = usePoloQuery('tenant-keys', (signal) => poloApi.getTenantKeys(signal));
+  const {
+    data: securityPolicy,
+    error: securityPolicyError,
+    reload: reloadSecurityPolicy,
+  } = usePoloQuery('security-policy', (signal) => poloApi.getSecurityPolicy(signal));
+  const {
+    data: siemSinksData,
+    error: siemSinksError,
+    reload: reloadSiemSinks,
+  } = usePoloQuery('siem-sinks', (signal) => poloApi.getSiemSinks(signal));
 
   const approvals = approvalsData ?? [];
+  const tenantKeys = tenantKeysData ?? [];
+  const siemSinks = siemSinksData ?? [];
 
   const [activeSurface, setActiveSurface] = useState<SerumSurfaceKey>('agents');
   const [mcpScopeFilter, setMcpScopeFilter] = useState<'all' | 'read' | 'write' | 'kam'>('all');
@@ -196,6 +262,10 @@ export const SerumGovernancePage: React.FC = () => {
   const [rollbackTargetId, setRollbackTargetId] = useState<string | null>(null);
   const [verifyingChain, setVerifyingChain] = useState(false);
   const [chainResult, setChainResult] = useState<AuditChainVerificationResult | null>(null);
+  const [exportingBundle, setExportingBundle] = useState(false);
+  const [lastExportedBundle, setLastExportedBundle] = useState<AuditEvidenceBundle | null>(null);
+  const [rotateDekOpen, setRotateDekOpen] = useState(false);
+  const [rotatingDek, setRotatingDek] = useState(false);
 
   const handleLifecycle = async (
     versionId: string,
@@ -320,6 +390,57 @@ export const SerumGovernancePage: React.FC = () => {
     }
   };
 
+  const handleExportAuditBundle = async () => {
+    setExportingBundle(true);
+    setBanner(null);
+    try {
+      const bundle = await poloApi.exportAuditBundle();
+      downloadAuditBundleArtifact(bundle);
+      setLastExportedBundle(bundle);
+      const shortDigest = bundle.bundleSha256 ? bundle.bundleSha256.slice(0, 16) : 'verified';
+      const msg = `Downloaded signed audit evidence bundle (${bundle.entryCount} entries · SHA-256 ${shortDigest}).`;
+      setBanner({ ok: true, text: msg });
+      toast.success(msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to export signed audit evidence bundle';
+      setBanner({ ok: false, text: msg });
+      toast.error(msg);
+    } finally {
+      setExportingBundle(false);
+    }
+  };
+
+  const handleRotateTenantKey = async (reason: string) => {
+    setRotatingDek(true);
+    setBanner(null);
+    try {
+      const activeKey = tenantKeys.find((k) => k.state === 'active') ?? tenantKeys[0];
+      const rotated = await poloApi.rotateTenantKey({
+        kekProvider: activeKey?.kekProvider,
+        kekUri: activeKey?.kekUri,
+        reason,
+      });
+      setTenantKeysData((prev) => [
+        rotated,
+        ...(prev ?? []).map((item) =>
+          item.state === 'active'
+            ? { ...item, state: 'rotated' as const, rotatedAt: new Date().toISOString() }
+            : item,
+        ),
+      ]);
+      const msg = `Rotated tenant encryption key to ${rotated.kid} (v${rotated.keyVersion} · ${formatKekProvider(rotated.kekProvider)}).`;
+      setBanner({ ok: true, text: msg });
+      toast.success(msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to rotate tenant encryption key';
+      setBanner({ ok: false, text: msg });
+      toast.error(msg);
+    } finally {
+      setRotatingDek(false);
+      setRotateDekOpen(false);
+    }
+  };
+
   const handleGdprSubmit = async (kind: 'erase' | 'export') => {
     if (kind === 'erase') {
       if (!gdprEmail.trim() || gdprReason.trim().length < 15) {
@@ -437,6 +558,13 @@ export const SerumGovernancePage: React.FC = () => {
   ];
 
   const pendingApprovalCount = approvals.filter((a) => a.status === 'pending').length;
+  const activeTenantKey = tenantKeys.find((k) => k.state === 'active') ?? tenantKeys[0] ?? null;
+  const rotatedKeysCount = tenantKeys.filter((k) => k.state === 'rotated').length;
+  const activeSiemCount = siemSinks.filter((s) => s.enabled && s.status !== 'disabled').length;
+  const isAdmin = posture?.isAdmin !== false;
+  const effectiveKid = activeTenantKey?.kid ?? posture?.activeTenantKeyKid ?? null;
+  const effectiveKekProvider =
+    activeTenantKey?.kekProvider ?? posture?.activeTenantKeyProvider ?? 'local_kek';
 
   return (
     <div className="space-y-6">
@@ -533,6 +661,273 @@ export const SerumGovernancePage: React.FC = () => {
           busyId={busyApprovalId}
           onDecide={handleDecideApproval}
         />
+      </section>
+
+      {/* Bank Security & Compliance Operations */}
+      <section
+        className="polo-card p-5 space-y-4"
+        aria-label="Bank Security and Compliance Operations"
+        data-testid="bank-security-ops-panel"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold inline-flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 polo-brand-text" aria-hidden="true" />
+              <span>Bank Security &amp; Compliance Operations</span>
+            </h2>
+            <p className="text-xs mt-0.5" style={{ color: 'var(--fg-secondary)' }}>
+              Signed audit evidence export, BYOK tenant encryption key custody &amp; enterprise IAM / SIEM posture.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="download-audit-bundle-btn"
+            disabled={exportingBundle}
+            onClick={() => void handleExportAuditBundle()}
+            className="polo-btn-primary px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {exportingBundle
+                ? 'Exporting Signed Bundle...'
+                : 'Download Signed Audit Evidence Bundle'}
+            </span>
+          </button>
+        </div>
+
+        {lastExportedBundle && (
+          <div
+            role="status"
+            data-testid="audit-bundle-digest"
+            className="polo-subpanel p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <div className="inline-flex items-center gap-2">
+              <FileCheck2 className="h-4 w-4 shrink-0 polo-brand-text" aria-hidden="true" />
+              <span>
+                Exported <strong>{lastExportedBundle.filename}</strong> ({lastExportedBundle.entryCount}{' '}
+                entries · {lastExportedBundle.certificate.algorithm})
+              </span>
+            </div>
+            <span className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--fg-secondary)' }}>
+              SHA-256: {lastExportedBundle.bundleSha256.slice(0, 20)}
+            </span>
+          </div>
+        )}
+
+        {/* BYOK Tenant Encryption Keys Card */}
+        <div
+          className="polo-subpanel p-4 space-y-3"
+          data-testid="byok-tenant-keys-card"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-semibold inline-flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5 polo-brand-text" aria-hidden="true" />
+                  <span>BYOK Tenant Encryption Keys</span>
+                </h3>
+                {effectiveKid ? (
+                  <StatusBadge tone="success">ACTIVE</StatusBadge>
+                ) : (
+                  <StatusBadge tone="neutral">UNPROVISIONED</StatusBadge>
+                )}
+              </div>
+              <p className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                Per-tenant AES-256-GCM envelope keys bound with tenant AAD. Rotated keys remain decrypt-only for historical records.
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="rotate-dek-btn"
+              disabled={!isAdmin || rotatingDek}
+              onClick={() => setRotateDekOpen(true)}
+              className="polo-btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{rotatingDek ? 'Rotating DEK...' : 'Rotate DEK'}</span>
+            </button>
+          </div>
+
+          {tenantKeysError ? (
+            <div
+              role="alert"
+              className="px-3 py-2 rounded-md border flex flex-wrap items-center justify-between gap-2 text-xs"
+              style={{
+                backgroundColor: 'var(--danger-tint)',
+                color: 'var(--danger)',
+                borderColor: 'var(--danger)',
+              }}
+            >
+              <span>Unable to load tenant encryption keys: {tenantKeysError}</span>
+              <button
+                type="button"
+                onClick={() => void reloadTenantKeys()}
+                className="polo-btn-secondary px-2 py-1 text-[11px]"
+              >
+                Retry
+              </button>
+            </div>
+          ) : effectiveKid ? (
+            <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs m-0">
+              <div className="space-y-0.5">
+                <dt className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                  Active Key ID (kid)
+                </dt>
+                <dd className="font-mono font-semibold m-0" data-testid="byok-active-kid">
+                  {effectiveKid}
+                </dd>
+              </div>
+              <div className="space-y-0.5">
+                <dt className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                  KEK Provider
+                </dt>
+                <dd className="font-medium m-0" data-testid="byok-kek-provider">
+                  {formatKekProvider(effectiveKekProvider)}
+                </dd>
+              </div>
+              <div className="space-y-0.5">
+                <dt className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                  Key Version
+                </dt>
+                <dd className="font-semibold tabular-nums m-0" data-testid="byok-key-version">
+                  v{activeTenantKey?.keyVersion ?? 1}
+                  {rotatedKeysCount > 0 && (
+                    <span className="font-normal ms-1.5 text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                      ({rotatedKeysCount} rotated)
+                    </span>
+                  )}
+                </dd>
+              </div>
+              <div className="space-y-0.5">
+                <dt className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                  Envelope Fingerprint
+                </dt>
+                <dd className="font-mono text-[11px] m-0">
+                  {activeTenantKey?.dekFingerprint ?? posture?.encryptionVersion ?? 'enc:v2'}
+                </dd>
+              </div>
+            </dl>
+          ) : (
+            <p className="text-xs m-0" style={{ color: 'var(--fg-secondary)' }}>
+              No tenant encryption key metadata reported yet. Rotate DEK to provision an active envelope key.
+            </p>
+          )}
+
+          {!isAdmin && (
+            <p className="text-[11px] m-0" style={{ color: 'var(--fg-secondary)' }}>
+              Administrator privileges are required to rotate tenant encryption keys.
+            </p>
+          )}
+        </div>
+
+        {/* Enterprise IAM & SIEM Posture Summary Strip */}
+        <div className="space-y-2.5" data-testid="iam-siem-posture-strip">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold inline-flex items-center gap-1.5">
+              <Radio className="h-3.5 w-3.5 polo-brand-text" aria-hidden="true" />
+              <span>Enterprise IAM &amp; SIEM Posture</span>
+            </h3>
+            {securityPolicy?.updatedAt && (
+              <span className="text-[11px] tabular-nums" style={{ color: 'var(--fg-tertiary)' }}>
+                Policy updated {securityPolicy.updatedAt.slice(0, 10)}
+              </span>
+            )}
+          </div>
+
+          {(securityPolicyError || siemSinksError) && (
+            <div
+              role="alert"
+              className="px-3 py-2 rounded-md border flex flex-wrap items-center justify-between gap-2 text-xs"
+              style={{
+                backgroundColor: 'var(--danger-tint)',
+                color: 'var(--danger)',
+                borderColor: 'var(--danger)',
+              }}
+            >
+              <span>
+                {[securityPolicyError, siemSinksError].filter(Boolean).join(' · ')}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (securityPolicyError) void reloadSecurityPolicy();
+                  if (siemSinksError) void reloadSiemSinks();
+                }}
+                className="polo-btn-secondary px-2 py-1 text-[11px]"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs">
+            <div className="polo-subpanel p-3 space-y-1">
+              <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                IP Allowlist
+              </div>
+              <div className="font-semibold tabular-nums" data-testid="posture-ip-allowlist">
+                {securityPolicy
+                  ? securityPolicy.ipAllowlistCount > 0
+                    ? `${securityPolicy.ipAllowlistCount} CIDR Rules`
+                    : '0 Rules (Open)'
+                  : '—'}
+              </div>
+            </div>
+
+            <div className="polo-subpanel p-3 space-y-1">
+              <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                Session Idle Timeout
+              </div>
+              <div className="font-semibold tabular-nums" data-testid="posture-session-timeout">
+                {securityPolicy ? `${securityPolicy.sessionIdleTimeoutMinutes} min` : '—'}
+              </div>
+            </div>
+
+            <div className="polo-subpanel p-3 space-y-1">
+              <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                MFA Step-Up
+              </div>
+              <div data-testid="posture-mfa-status">
+                {securityPolicy ? (
+                  <StatusBadge tone={securityPolicy.mfaStepUpRequired ? 'success' : 'warning'}>
+                    {securityPolicy.mfaStepUpRequired ? 'Enforced' : 'Optional'}
+                  </StatusBadge>
+                ) : (
+                  <span>—</span>
+                )}
+              </div>
+            </div>
+
+            <div className="polo-subpanel p-3 space-y-1">
+              <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                SCIM 2.0 Provisioning
+              </div>
+              <div data-testid="posture-scim-status">
+                {securityPolicy ? (
+                  <StatusBadge tone={securityPolicy.scimEnabled ? 'success' : 'neutral'}>
+                    {securityPolicy.scimEnabled ? 'Active' : 'Disabled'}
+                  </StatusBadge>
+                ) : (
+                  <span>—</span>
+                )}
+              </div>
+            </div>
+
+            <div className="polo-subpanel p-3 space-y-1">
+              <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                Active SIEM Sinks
+              </div>
+              <div className="font-semibold tabular-nums" data-testid="posture-siem-sinks">
+                {activeSiemCount} Active
+                {siemSinks.length > 0 && (
+                  <span className="font-normal ms-1 text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
+                    / {siemSinks.length}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* Policy Surfaces (Concentric Subpanel + Zero Decorative Numbers) */}
@@ -807,6 +1202,19 @@ export const SerumGovernancePage: React.FC = () => {
           setRollbackTargetId(null);
           await handleLifecycle(target, 'rollback', reason);
         }}
+      />
+
+      {/* Admin-Only BYOK Tenant DEK Rotation Confirmation Modal */}
+      <ConfirmDialog
+        open={rotateDekOpen}
+        title="Rotate Tenant Encryption Key (DEK)"
+        description="Generates a new 256-bit AES-256-GCM tenant Data Encryption Key and marks the prior active key as rotated (decrypt-only). All newly sealed fields immediately use the new key version."
+        confirmLabel="Confirm DEK Rotation"
+        requireReasonMinChars={15}
+        reasonPlaceholder="e.g. CHG-2026-4410 — Scheduled 90-day cryptographic key rotation..."
+        busy={rotatingDek}
+        onCancel={() => setRotateDekOpen(false)}
+        onConfirm={handleRotateTenantKey}
       />
     </div>
   );

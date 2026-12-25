@@ -13,16 +13,17 @@ from .polo_rbac import CANONICAL_PERMISSION_SET
 # 'polo_api_key_mint_verified' RPC context key (closes BANK-12 bypass!).
 _API_KEY_MINT_TOKEN = object()
 
-# Valid non-permission MCP & functional scopes — explicitly includes 'kam' (SEC-01 fix!).
-MCP_BASE_SCOPES = frozenset({'mcp', 'read', 'write', 'kam'})
+# Valid non-permission MCP & functional scopes — explicitly includes 'kam' (SEC-01) and 'scim' (RFC 7643/7644 IdP sync).
+MCP_BASE_SCOPES = frozenset({'mcp', 'read', 'write', 'kam', 'scim'})
 ALL_VALID_API_SCOPES = MCP_BASE_SCOPES | CANONICAL_PERMISSION_SET
 
-# Required user permissions to mint each base MCP scope (subset privilege check).
+# Required user permissions to mint each base functional scope (subset privilege check).
 MCP_SCOPE_REQUIRED_PERMISSIONS = {
     'mcp': 'mcp:read',
     'read': 'mcp:read',
     'write': 'mcp:write',
     'kam': 'kam:write',
+    'scim': 'users:write',
 }
 
 
@@ -262,10 +263,34 @@ class PoloApiKey(models.Model):
 
     @api.model
     def verify_key(self, raw_key):
-        """Verify raw API key by SHA-256 digest with >=5m debounced SQL last_used_at update."""
+        """Verify raw API key by SHA-256 digest with >=5m debounced SQL last_used_at update.
+
+        When PostgreSQL FORCE RLS is active under non-superuser `polo_app_user`,
+        `app.current_company_id` is unset prior to API-key authentication. We first
+        resolve `(api_key_id, tenant_company_id)` through the narrow SECURITY DEFINER
+        function `public.polo_lookup_api_key_company(text)` (when installed by
+        `rls-hardening.sql`) and bind `SET LOCAL app.current_company_id` before
+        reading or updating `polo_api_key`. Vanilla 1-click Odoo CE installs without
+        `rls-hardening.sql` transparently skip the helper and run the ORM search directly.
+        """
         if not raw_key or not isinstance(raw_key, str):
             return None
         digest = hash_api_key(raw_key.strip())
+        # Pre-auth narrow SECURITY DEFINER lookup for FORCE RLS environments
+        self.env.cr.execute(
+            "SELECT to_regprocedure('public.polo_lookup_api_key_company(text)') IS NOT NULL"
+        )
+        has_rls_lookup = bool((self.env.cr.fetchone() or [False])[0])
+        if has_rls_lookup:
+            self.env.cr.execute(
+                "SELECT api_key_id, tenant_company_id FROM public.polo_lookup_api_key_company(%s)",
+                (digest,),
+            )
+            row = self.env.cr.fetchone()
+            if not row:
+                return None
+            set_rls_company(self.env, int(row[1]))
+
         key_rec = self.sudo().search([
             ('hashed_key', '=', digest),
             ('active', '=', True),

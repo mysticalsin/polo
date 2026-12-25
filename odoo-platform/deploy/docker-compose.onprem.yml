@@ -46,7 +46,7 @@ x-hardened-common: &hardened_common
 services:
   postgres:
     <<: *hardened_common
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     cap_add:
       - CHOWN
       - FOWNER
@@ -94,14 +94,16 @@ services:
     image: edoburu/pgbouncer:v1.23.1-p0
     read_only: true
     tmpfs:
-      - /tmp
-      - /etc/pgbouncer
+      - /tmp:uid=70,gid=70,mode=1777
+      - /etc/pgbouncer:uid=70,gid=70,mode=0755
     environment:
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_USER: ${POLO_APP_DB_USER:-polo_app_user}
       DB_PASSWORD: ${POLO_APP_DB_PASSWORD:-polo_app_local_change_me}
-      DB_NAME: ${POSTGRES_DB:-polo_odoo}
+      DB_NAME: "*"
+      AUTH_TYPE: scram-sha-256
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,application_name
       POOL_MODE: transaction
       MAX_CLIENT_CONN: "1000"
       DEFAULT_POOL_SIZE: "40"
@@ -122,14 +124,16 @@ services:
     image: edoburu/pgbouncer:v1.23.1-p0
     read_only: true
     tmpfs:
-      - /tmp
-      - /etc/pgbouncer
+      - /tmp:uid=70,gid=70,mode=1777
+      - /etc/pgbouncer:uid=70,gid=70,mode=0755
     environment:
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_USER: ${POLO_APP_DB_USER:-polo_app_user}
       DB_PASSWORD: ${POLO_APP_DB_PASSWORD:-polo_app_local_change_me}
-      DB_NAME: ${POSTGRES_DB:-polo_odoo}
+      DB_NAME: "*"
+      AUTH_TYPE: scram-sha-256
+      IGNORE_STARTUP_PARAMETERS: extra_float_digits,application_name
       POOL_MODE: session
       MAX_CLIENT_CONN: "128"
       DEFAULT_POOL_SIZE: "16"
@@ -145,9 +149,10 @@ services:
   redis-state:
     <<: *hardened_common
     image: redis:7-alpine
+    user: "999:999"
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:mode=1777
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:-polo_redis_replace_me}
     command:
@@ -169,10 +174,11 @@ services:
   redis-cache:
     <<: *hardened_common
     image: redis:7-alpine
+    user: "999:999"
     read_only: true
     tmpfs:
-      - /tmp
-      - /data
+      - /tmp:mode=1777
+      - /data:uid=999,gid=999,mode=0755
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:-polo_redis_replace_me}
     command:
@@ -209,7 +215,7 @@ services:
       dockerfile: deploy/odoo/Dockerfile
     read_only: true
     tmpfs:
-      - /tmp:size=512m
+      - /tmp:size=512m,mode=1777
     command:
       - odoo
       - -d
@@ -244,7 +250,7 @@ services:
       dockerfile: deploy/odoo/Dockerfile
     read_only: true
     tmpfs:
-      - /tmp:size=512m
+      - /tmp:size=512m,mode=1777
     environment:
       HOST: pgbouncer-session
       PORT: "6433"
@@ -276,7 +282,7 @@ services:
       dockerfile: Dockerfile
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:mode=1777
     environment:
       POLO_ENV: production
       POLO_DEPLOYMENT_MODE: onprem_airgapped
@@ -298,7 +304,7 @@ services:
       target: runtime-lite
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:mode=1777
     environment:
       POLO_ENV: production
       POLO_DEPLOYMENT_MODE: onprem_airgapped
@@ -326,7 +332,7 @@ services:
       dockerfile: Dockerfile
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:mode=1777
     environment:
       POLO_ENV: production
       POLO_DEPLOYMENT_MODE: onprem_airgapped
@@ -370,8 +376,8 @@ services:
       dockerfile: Dockerfile
     read_only: true
     tmpfs:
-      - /tmp
-      - /var/cache/nginx
+      - /tmp:mode=1777
+      - /var/cache/nginx:uid=101,gid=101,mode=0755
     networks:
       - polo_airgap_internal
     mem_limit: 256m
@@ -382,8 +388,8 @@ services:
     image: nginxinc/nginx-unprivileged:1.27-alpine
     read_only: true
     tmpfs:
-      - /tmp
-      - /var/cache/nginx
+      - /tmp:mode=1777
+      - /var/cache/nginx:uid=101,gid=101,mode=0755
     ports:
       - "127.0.0.1:${WEB_PORT:-18080}:8080"
     volumes:

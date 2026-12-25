@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
+from datetime import datetime, timezone
 import hashlib
+import hmac
 import json
+import os
 import uuid
 
 from odoo import api, fields, models
-from odoo.exceptions import AccessError
+from odoo.exceptions import AccessError, ValidationError
 
 from .fields_ext import BigIntField
 from .mixins import set_rls_company
@@ -495,3 +498,196 @@ class PoloAuditLog(models.Model):
             'broken_at_seq': broken_at_seq,
             'broken_entry_uuid': broken_entry_uuid,
         }
+
+    @api.model
+    def _parse_bundle_timestamp(self, raw_val, label):
+        if raw_val is None or raw_val is False or raw_val == '':
+            return None
+        if isinstance(raw_val, datetime):
+            if raw_val.tzinfo is not None:
+                return raw_val.astimezone(timezone.utc).replace(tzinfo=None)
+            return raw_val
+        if isinstance(raw_val, str):
+            cleaned = raw_val.strip()
+            if not cleaned:
+                return None
+            if cleaned.endswith('Z'):
+                cleaned = cleaned[:-1] + '+00:00'
+            try:
+                parsed = datetime.fromisoformat(cleaned)
+            except ValueError as exc:
+                raise ValidationError(f"Invalid ISO-8601 timestamp for '{label}': {raw_val}") from exc
+            if parsed.tzinfo is not None:
+                return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+            return parsed
+        raise ValidationError(f"Unsupported timestamp value for '{label}'.")
+
+    @api.model
+    def _resolve_bundle_signing_secret(self):
+        from ..controllers.internal_api import is_valid_s2s_secret
+
+        secret = (os.environ.get('POLO_S2S_SECRET') or '').strip()
+        if not secret:
+            secret = (
+                self.env['ir.config_parameter']
+                .sudo()
+                .get_param('polo.s2s_secret', default='')
+                or ''
+            ).strip()
+        if not is_valid_s2s_secret(secret):
+            raise ValidationError(
+                'Fail-closed audit export error: valid POLO_S2S_SECRET / polo.s2s_secret (>=32 chars) '
+                'must be configured to sign audit evidence bundles.'
+            )
+        return secret
+
+    @api.model
+    def export_evidence_bundle(self, company_id=None, since=None, until=None, limit=5000):
+        """Export a cryptographically verified, HMAC-SHA256-signed canonical JSONL audit evidence bundle."""
+        target_company = (
+            self.env['res.company'].sudo().browse(int(company_id)).exists()
+            if company_id and not isinstance(company_id, models.BaseModel)
+            else (company_id or self.env.company)
+        )
+        if not target_company:
+            raise ValidationError('Target company not found for audit evidence export.')
+
+        if not self.env.su:
+            if (
+                target_company not in self.env.user.company_ids
+                and target_company != self.env.user.company_id
+            ):
+                raise AccessError('Cross-tenant audit evidence bundle export is strictly prohibited.')
+            if not (
+                self.env.user.has_group('polo_core.group_polo_manager')
+                or self.env.user.has_group('polo_core.group_polo_admin')
+            ):
+                raise AccessError('Audit evidence export requires Polo Manager or Administrator role.')
+
+        cid = target_company.id
+        set_rls_company(self.env, cid)
+
+        since_dt = self._parse_bundle_timestamp(since, 'since')
+        until_dt = self._parse_bundle_timestamp(until, 'until')
+        if since_dt and until_dt and since_dt > until_dt:
+            raise ValidationError("'since' timestamp must be earlier than or equal to 'until'.")
+
+        try:
+            limit_int = max(1, min(int(limit or 5000), 50000))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError('limit must be a positive integer.') from exc
+
+        signing_secret = self._resolve_bundle_signing_secret()
+        chain_result = self.verify_audit_chain(company_id=cid)
+
+        self.env.cr.execute(
+            """
+            SELECT id, company_id, entry_uuid, chain_seq, prev_hash, entry_hash,
+                   occurred_at, action, model_name, res_id, legacy_uuid,
+                   actor_user_id, actor_ref, ip_address, user_agent, payload_json
+              FROM polo_audit_log
+             WHERE company_id = %s
+               AND (%s::timestamp IS NULL OR occurred_at >= %s::timestamp)
+               AND (%s::timestamp IS NULL OR occurred_at <= %s::timestamp)
+             ORDER BY chain_seq ASC, id ASC
+             LIMIT %s
+            """,
+            (cid, since_dt, since_dt, until_dt, until_dt, limit_int),
+        )
+        rows = self.env.cr.fetchall()
+
+        canonical_lines = []
+        for (
+            row_id,
+            row_cid,
+            entry_uuid,
+            chain_seq,
+            prev_hash,
+            entry_hash,
+            occurred_at,
+            action,
+            model_name,
+            res_id,
+            legacy_uuid,
+            actor_user_id,
+            actor_ref,
+            ip_address,
+            user_agent,
+            payload_json,
+        ) in rows:
+            entry_obj = {
+                'id': int(row_id),
+                'company_id': int(row_cid),
+                'entry_uuid': entry_uuid or '',
+                'chain_seq': int(chain_seq or 0),
+                'prev_hash': (prev_hash or '').strip(),
+                'entry_hash': (entry_hash or '').strip(),
+                'occurred_at': occurred_at.isoformat() if isinstance(occurred_at, datetime) else str(occurred_at or ''),
+                'action': action or '',
+                'model_name': model_name or '',
+                'res_id': int(res_id or 0),
+                'legacy_uuid': legacy_uuid or None,
+                'actor_user_id': int(actor_user_id) if actor_user_id else None,
+                'actor_ref': actor_ref or '',
+                'ip_address': ip_address or None,
+                'user_agent': user_agent or None,
+                'payload_json': payload_json or '{}',
+            }
+            canonical_lines.append(
+                json.dumps(entry_obj, sort_keys=True, separators=(',', ':'), default=str)
+            )
+
+        jsonl_text = '\n'.join(canonical_lines)
+        jsonl_sha256 = hashlib.sha256(jsonl_text.encode('utf-8')).hexdigest()
+        exported_at = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        head_seq = int(chain_result['head_seq'])
+        head_hash = (chain_result['head_hash'] or GENESIS_PREV_HASH).strip()
+
+        signing_manifest = f'{cid}|{head_seq}|{head_hash}|{jsonl_sha256}|{exported_at}'
+        bundle_sig = hmac.new(
+            signing_secret.encode('utf-8'),
+            signing_manifest.encode('utf-8'),
+            hashlib.sha256,
+        ).hexdigest()
+
+        export_entry = self.record(
+            company_id=cid,
+            actor_user_id=self.env.user.id if self.env.uid else None,
+            action='audit_bundle.exported',
+            model_name=self._name,
+            res_id=cid,
+            legacy_uuid=target_company.sudo().legacy_uuid,
+            payload={
+                'exported_at': exported_at,
+                'entry_count': len(canonical_lines),
+                'chain_valid': bool(chain_result['valid']),
+                'head_seq': head_seq,
+                'head_hash': head_hash,
+                'jsonl_sha256': jsonl_sha256,
+                'since': since_dt.isoformat() if since_dt else None,
+                'until': until_dt.isoformat() if until_dt else None,
+                'limit': limit_int,
+            },
+        )
+
+        return {
+            'format': 'polo-audit-evidence-v1',
+            'company_id': cid,
+            'company_uuid': target_company.sudo().legacy_uuid,
+            'exported_at': exported_at,
+            'since': since_dt.isoformat() if since_dt else None,
+            'until': until_dt.isoformat() if until_dt else None,
+            'limit': limit_int,
+            'entry_count': len(canonical_lines),
+            'valid': bool(chain_result['valid']),
+            'chain_verification': chain_result,
+            'head_seq': head_seq,
+            'head_hash': head_hash,
+            'jsonl_sha256': jsonl_sha256,
+            'bundle_signature_hmac_sha256': bundle_sig,
+            'signature_algorithm': 'HMAC-SHA256',
+            'signed_manifest': signing_manifest,
+            'jsonl': jsonl_text,
+            'export_audit_entry_uuid': export_entry.entry_uuid,
+        }
+

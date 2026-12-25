@@ -65,3 +65,8 @@ access_polo_approval_request_user,polo.approval.request user,model_polo_approval
 access_polo_approval_request_manager,polo.approval.request manager,model_polo_approval_request,polo_core.group_polo_manager,1,1,1,0
 access_polo_approval_request_admin,polo.approval.request admin,model_polo_approval_request,polo_core.group_polo_admin,1,1,1,0
 access_polo_tenant_key_admin,polo.tenant.key admin,model_polo_tenant_key,polo_core.group_polo_admin,1,1,1,0
+access_polo_siem_sink_manager,polo.siem.sink manager read-only,model_polo_siem_sink,polo_core.group_polo_manager,1,0,0,0
+access_polo_siem_sink_admin,polo.siem.sink admin,model_polo_siem_sink,polo_core.group_polo_admin,1,1,1,1
+access_polo_yjs_document_viewer,polo.yjs.document viewer,model_polo_yjs_document,polo_core.group_polo_viewer,1,0,0,0
+access_polo_yjs_document_user,polo.yjs.document user,model_polo_yjs_document,polo_core.group_polo_user,1,1,1,0
+access_polo_yjs_document_admin,polo.yjs.document admin,model_polo_yjs_document,polo_core.group_polo_admin,1,1,1,1

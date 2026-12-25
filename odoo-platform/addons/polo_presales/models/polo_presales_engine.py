@@ -2102,6 +2102,7 @@ class PoloPresalesEngine(models.AbstractModel):
         role_row = self.env.cr.fetchone() or (False, False)
         dep_mode = get_deployment_mode(self.env)
         rls_enforced = bool(not role_row[0] and not role_row[1])
+        env_dual = (os.environ.get('POLO_REQUIRE_DUAL_CONTROL') or '').strip().lower() in ('1', 'true', 'yes', 'on')
         return {
             'company_id': company.id,
             'company_uuid': company.legacy_uuid,
@@ -2111,7 +2112,7 @@ class PoloPresalesEngine(models.AbstractModel):
             'rls_enforced': rls_enforced,
             'external_egress_blocked': dep_mode == 'onprem_airgapped',
             'encryption_version': 'enc:v2',
-            'require_dual_control': bool(settings.require_dual_control) if settings else False,
+            'require_dual_control': bool(env_dual or (settings and settings.require_dual_control)),
             'dual_control_threshold_micros': int(settings.dual_control_threshold_micros) if settings else 500_000_000_000,
             'ai_cost_cap_daily_micros': int(settings.ai_cost_cap_daily_micros) if settings else 50_000_000,
             'active_tenant_key_kid': active_key.kid if active_key else None,
@@ -2120,3 +2121,74 @@ class PoloPresalesEngine(models.AbstractModel):
             'pg_user_is_superuser': bool(role_row[0]),
             'pg_user_bypass_rls': bool(role_row[1]),
         }
+
+    @api.model
+    def export_audit_bundle(self, company_id=None, since=None, until=None, limit=5000):
+        """Export a signed canonical JSONL audit evidence bundle for the active or specified company."""
+        target_cid = company_id or self.env.company.id
+        set_rls_company(self.env, target_cid)
+        return self.env['polo.audit.log'].export_evidence_bundle(
+            company_id=target_cid,
+            since=since,
+            until=until,
+            limit=limit,
+        )
+
+    @api.model
+    def get_security_posture_summary(self):
+        """Return comprehensive bank-grade security posture summary (RLS, KMS, SIEM, IAM, 4-Eyes, WORM)."""
+        base_posture = self.get_system_posture()
+        company = self.env.company
+        set_rls_company(self.env, company.id)
+
+        settings = self.env['polo.org.settings'].sudo().search(
+            [('company_id', '=', company.id)], limit=1
+        )
+        policy = (
+            settings.get_security_policy_dict()
+            if settings
+            else {
+                'ip_allowlist_cidrs': [],
+                'session_idle_timeout_minutes': 30,
+                'session_absolute_timeout_hours': 12,
+                'require_mfa_for_approvals': False,
+                'scim_enabled': False,
+                'oidc_group_role_map': {},
+            }
+        )
+        active_key = self.env['polo.tenant.key'].sudo().search(
+            [('company_id', '=', company.id), ('state', '=', 'active')], limit=1
+        )
+        siem_sinks = self.env['polo.siem.sink'].sudo().search([('company_id', '=', company.id)])
+        siem_enabled = sum(1 for s in siem_sinks if s.enabled)
+        siem_failing = sum(1 for s in siem_sinks if (s.consecutive_failures or 0) > 0)
+        pending_approvals = self.env['polo.approval.request'].sudo().search_count([
+            ('company_id', '=', company.id),
+            ('status', '=', 'pending'),
+        ])
+        active_api_keys = self.env['polo.api.key'].sudo().search_count([
+            ('company_id', '=', company.id),
+            ('active', '=', True),
+            ('revoked_at', '=', False),
+        ])
+
+        base_posture.update({
+            'active_tenant_key_provider': active_key.kek_provider if active_key else None,
+            'active_tenant_key_has_external_kms': bool(
+                active_key and active_key.kek_provider != 'local_kek'
+            ),
+            'ip_allowlist_cidrs': policy['ip_allowlist_cidrs'],
+            'ip_allowlist_count': len(policy['ip_allowlist_cidrs']),
+            'session_idle_timeout_minutes': policy['session_idle_timeout_minutes'],
+            'session_absolute_timeout_hours': policy['session_absolute_timeout_hours'],
+            'require_mfa_for_approvals': policy['require_mfa_for_approvals'],
+            'scim_enabled': policy['scim_enabled'],
+            'oidc_group_role_map_count': len(policy['oidc_group_role_map']),
+            'siem_sinks_total': len(siem_sinks),
+            'siem_sinks_enabled': siem_enabled,
+            'siem_sinks_failing': siem_failing,
+            'pending_approvals': pending_approvals,
+            'active_api_keys': active_api_keys,
+        })
+        return base_posture
+

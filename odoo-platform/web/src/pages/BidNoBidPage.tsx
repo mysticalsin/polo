@@ -24,7 +24,7 @@ export const BidNoBidPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const [searchParams] = useSearchParams();
-  const oppId = searchParams.get('opp') || 'opp-142';
+  const oppId = searchParams.get('opp') || 'default';
 
   const {
     data: record,

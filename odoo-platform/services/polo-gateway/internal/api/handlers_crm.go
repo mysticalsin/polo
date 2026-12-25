@@ -166,14 +166,32 @@ func (g *Gateway) handleDashboardExecutive(w http.ResponseWriter, r *http.Reques
 
 	activity := make([]map[string]any, 0, len(recentAudit))
 	for _, a := range recentAudit {
+		modelName := stringOrDefault(a["model_name"], "")
+		cat := "bid"
+		lm := strings.ToLower(modelName)
+		switch {
+		case strings.Contains(lm, "rfp") || strings.Contains(lm, "bid.fact") || strings.Contains(lm, "proposal"):
+			cat = "rfp"
+		case strings.Contains(lm, "kam"):
+			cat = "kam"
+		case strings.Contains(lm, "serum") || strings.Contains(lm, "approval") || strings.Contains(lm, "ai.invocation"):
+			cat = "serum"
+		case strings.Contains(lm, "partner") || strings.Contains(lm, "account") || strings.Contains(lm, "contract"):
+			cat = "account"
+		}
 		activity = append(activity, map[string]any{
 			"id":         stringOrDefault(a["entry_uuid"], strconv.Itoa(intFromAny(a["id"]))),
 			"actor":      stringOrDefault(a["actor_ref"], "system"),
 			"action":     stringOrDefault(a["action"], ""),
-			"target":     stringOrDefault(a["model_name"], ""),
+			"target":     modelName,
 			"occurredAt": stringOrDefault(a["occurred_at"], ""),
-			"category":   "bid",
+			"category":   cat,
 		})
+	}
+
+	serumEnv := "dev"
+	if g.Config != nil && g.Config.SerumEnvironment != "" {
+		serumEnv = g.Config.SerumEnvironment
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -185,7 +203,7 @@ func (g *Gateway) handleDashboardExecutive(w http.ResponseWriter, r *http.Reques
 		"pendingHumanGates":      pendingGates,
 		"freshnessUpdatedAt":     time.Now().UTC().Format(time.RFC3339),
 		"serumStatus":            "healthy",
-		"serumEnvironment":       g.Config.SerumEnvironment,
+		"serumEnvironment":       serumEnv,
 		"stageBreakdown":         breakdown,
 		"recentActivity":         activity,
 	})
@@ -229,7 +247,7 @@ func (g *Gateway) handleListOpportunities(w http.ResponseWriter, r *http.Request
 		domain = append(domain, []any{"country_id.code", "in", actor.AllowedCountries})
 	}
 	rows, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "crm.lead", domain, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "opp_code", "name", "partner_id", "stage_id", "stage_key", "probability", "expected_revenue", "value_micros", "write_date"},
+		Fields: []string{"id", "legacy_uuid", "opp_code", "name", "partner_id", "stage_id", "stage_key", "probability", "expected_revenue", "value_micros", "write_date", "country_id", "user_id", "bid_deadline", "win_probability_ml"},
 		Limit:  queryInt(r, "limit", 50, 200),
 		Offset: queryInt(r, "offset", 0, 100000),
 		Order:  "write_date desc, id desc",
@@ -238,7 +256,71 @@ func (g *Gateway) handleListOpportunities(w http.ResponseWriter, r *http.Request
 		writeOdooError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": rows, "count": len(rows)})
+	normalized := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		odooID := intFromAny(row["id"])
+		idStr := firstNonEmptyString(row, "legacy_uuid")
+		if idStr == "" {
+			idStr = strconv.Itoa(odooID)
+		}
+		oppCode := firstNonEmptyString(row, "opp_code")
+		if oppCode == "" {
+			oppCode = "OPP-" + strconv.Itoa(odooID)
+		}
+		stageKey := firstNonEmptyString(row, "stage_key")
+		if !canonicalPipelineStages[stageKey] {
+			stageKey = "s1_lead"
+		}
+		valMicros, okMicros := bodyInt64(row, "value_micros")
+		if !okMicros {
+			if rev := floatFromAny(row["expected_revenue"]); rev > 0 {
+				valMicros = int64(rev*1_000_000.0 + 0.5)
+			}
+		}
+		prob := floatFromAny(row["probability"])
+		winProbML := floatFromAny(row["win_probability_ml"])
+		if winProbML <= 0 {
+			winProbML = prob
+		}
+		accountID, accountName := m2oIDAndName(row["partner_id"])
+		_, ownerName := m2oIDAndName(row["user_id"])
+		if ownerName == "" {
+			ownerName = "Unassigned"
+		}
+		countryCode := extractCountryCode(row)
+		bidDeadline := firstNonEmptyString(row, "bid_deadline")
+		if bidDeadline == "" {
+			bidDeadline = "TBD"
+		}
+		normalized = append(normalized, map[string]any{
+			"id":               idStr,
+			"odooLeadId":       odooID,
+			"legacy_uuid":      idStr,
+			"oppCode":          oppCode,
+			"opp_code":         oppCode,
+			"name":             stringOrDefault(row["name"], oppCode),
+			"accountId":        accountID,
+			"accountName":      accountName,
+			"countryCode":      countryCode,
+			"stageKey":         stageKey,
+			"stage_key":        stageKey,
+			"valueMicros":      strconv.FormatInt(valMicros, 10),
+			"value_micros":     valMicros,
+			"currency":         "EUR",
+			"probability":      prob,
+			"winProbabilityMl": winProbML,
+			"expected_revenue": floatFromAny(row["expected_revenue"]),
+			"bidDeadline":      bidDeadline,
+			"ownerName":        ownerName,
+			"ndaTier":          "A",
+			"decisionUnit":     []any{},
+			"competitors":      []any{},
+			"partner_id":       row["partner_id"],
+			"stage_id":         row["stage_id"],
+			"write_date":       row["write_date"],
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": normalized, "count": len(normalized)})
 }
 
 func (g *Gateway) handleCreateOpportunity(w http.ResponseWriter, r *http.Request) {
@@ -428,22 +510,177 @@ func (g *Gateway) handleOpportunityBrief(w http.ResponseWriter, r *http.Request)
 
 func (g *Gateway) handleOpportunityBidScore(w http.ResponseWriter, r *http.Request) {
 	actor, _ := auth.FromContext(r.Context())
-	id, err := g.Odoo.ResolveIDByUUID(r.Context(), actor.CompanyID, "crm.lead", chi.URLParam(r, "id"))
-	if err != nil {
-		writeOdooError(w, err)
-		return
+	rawOppID := strings.TrimSpace(chi.URLParam(r, "id"))
+	var (
+		id  int
+		err error
+	)
+	if rawOppID == "" || strings.EqualFold(rawOppID, "default") {
+		leadRows, lerr := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "crm.lead", []any{
+			[]any{"type", "=", "opportunity"},
+		}, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid"},
+			Order:  "write_date desc, id desc",
+			Limit:  1,
+		})
+		if lerr != nil {
+			writeOdooError(w, lerr)
+			return
+		}
+		if len(leadRows) == 0 {
+			if r.Method == http.MethodGet {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"id":                "bs-empty-v0",
+					"opportunityId":     "",
+					"oppCode":           "NONE",
+					"opportunityName":   "No active opportunity yet",
+					"version":           0,
+					"ratings": map[string]float64{
+						"strategic_fit": 0, "relationship": 0, "competitive": 0,
+						"tech_capability": 0, "resource_avail": 0, "solution_ready": 0,
+						"deal_size": 0, "payment_terms": 0, "financial_risk": 0, "timeline_risk": 0,
+					},
+					"totalScore":        0,
+					"verdict":           "no_bid",
+					"finalDecision":     "no_bid",
+					"overrideRationale": "",
+					"scoredBy":          actor.Name,
+					"updatedAt":         time.Now().UTC().Format(time.RFC3339),
+					"memosHistory":      []any{},
+					"data":              []any{},
+					"count":             0,
+				})
+				return
+			}
+			writeError(w, http.StatusNotFound, "not_found", "No active opportunity found in tenant")
+			return
+		}
+		id = intFromAny(leadRows[0]["id"])
+		rawOppID = firstNonEmptyString(leadRows[0], "legacy_uuid")
+		if rawOppID == "" {
+			rawOppID = strconv.Itoa(id)
+		}
+	} else {
+		id, err = g.Odoo.ResolveIDByUUID(r.Context(), actor.CompanyID, "crm.lead", rawOppID)
+		if err != nil {
+			writeOdooError(w, err)
+			return
+		}
 	}
 	if r.Method == http.MethodGet {
 		rows, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.bid.score", []any{[]any{"lead_id", "=", id}}, odoo.SearchOptions{
-			Fields: []string{"id", "legacy_uuid", "lead_id", "total_score", "recommendation", "override_reason", "version"},
-			Order:  "version desc, id desc",
-			Limit:  10,
+			Fields: []string{
+				"id", "legacy_uuid", "lead_id", "version", "total_score", "verdict", "recommendation",
+				"override_verdict", "override_reason", "scored_by_id", "criteria_json", "write_date",
+				"score_strategic_fit", "score_relationship", "score_competitive",
+				"score_tech_capability", "score_resource_avail", "score_solution_ready",
+				"score_deal_size", "score_payment_terms", "score_financial_risk", "score_timeline_risk",
+			},
+			Order: "version desc, id desc",
+			Limit: 10,
 		})
 		if err != nil {
 			writeOdooError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": rows})
+		oppCode := "OPP-" + strconv.Itoa(id)
+		oppName := oppCode
+		if leadRows, lerr := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "crm.lead", []any{[]any{"id", "=", id}}, odoo.SearchOptions{
+			Fields: []string{"id", "opp_code", "name"},
+			Limit:  1,
+		}); lerr == nil && len(leadRows) > 0 {
+			if c := firstNonEmptyString(leadRows[0], "opp_code"); c != "" {
+				oppCode = c
+			}
+			if n := firstNonEmptyString(leadRows[0], "name"); n != "" {
+				oppName = n
+			}
+		}
+
+		ratings := map[string]float64{
+			"strategic_fit":   0,
+			"relationship":    0,
+			"competitive":     0,
+			"tech_capability": 0,
+			"resource_avail":  0,
+			"solution_ready":  0,
+			"deal_size":       0,
+			"payment_terms":   0,
+			"financial_risk":  0,
+			"timeline_risk":   0,
+		}
+		record := map[string]any{
+			"id":                "bs-" + strconv.Itoa(id) + "-v0",
+			"opportunityId":     rawOppID,
+			"oppCode":           oppCode,
+			"opportunityName":   oppName,
+			"version":           0,
+			"ratings":           ratings,
+			"totalScore":        0,
+			"verdict":           "no_bid",
+			"finalDecision":     "no_bid",
+			"overrideRationale": "",
+			"scoredBy":          actor.Name,
+			"updatedAt":         time.Now().UTC().Format(time.RFC3339),
+			"memosHistory":      []any{},
+		}
+		if len(rows) > 0 {
+			latest := rows[0]
+			if cj, ok := latest["criteria_json"].(string); ok && strings.TrimSpace(cj) != "" {
+				var parsed map[string]any
+				if json.Unmarshal([]byte(cj), &parsed) == nil {
+					for k := range ratings {
+						if v, exists := parsed[k]; exists {
+							ratings[k] = floatFromAny(v)
+						}
+					}
+				}
+			}
+			for k := range ratings {
+				if v, exists := latest["score_"+k]; exists && v != nil {
+					ratings[k] = floatFromAny(v)
+				}
+			}
+			verdict := firstNonEmptyString(latest, "verdict", "recommendation")
+			if verdict != "bid" && verdict != "caution" && verdict != "no_bid" {
+				verdict = "no_bid"
+			}
+			finalDec := firstNonEmptyString(latest, "override_verdict", "verdict", "recommendation")
+			if finalDec != "bid" && finalDec != "caution" && finalDec != "no_bid" {
+				finalDec = verdict
+			}
+			_, scoredBy := m2oIDAndName(latest["scored_by_id"])
+			if scoredBy == "" {
+				scoredBy = actor.Name
+			}
+			scoreID := firstNonEmptyString(latest, "legacy_uuid")
+			if scoreID == "" {
+				scoreID = strconv.Itoa(intFromAny(latest["id"]))
+			}
+			ver := intFromAny(latest["version"])
+			if ver <= 0 {
+				ver = 1
+			}
+			record["id"] = scoreID
+			record["version"] = ver
+			record["ratings"] = ratings
+			record["totalScore"] = intFromAny(latest["total_score"])
+			record["verdict"] = verdict
+			record["finalDecision"] = finalDec
+			record["overrideRationale"] = firstNonEmptyString(latest, "override_reason")
+			record["scoredBy"] = scoredBy
+			if wd := firstNonEmptyString(latest, "write_date"); wd != "" {
+				record["updatedAt"] = wd
+			}
+		}
+		if rows == nil {
+			rows = []map[string]any{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"data":   record,
+			"scores": rows,
+			"count":  len(rows),
+		})
 		return
 	}
 	var body map[string]any
@@ -500,12 +737,22 @@ func (g *Gateway) handleOpportunityBidScore(w http.ResponseWriter, r *http.Reque
 	if aiSug, ok := body["ai_suggested"].(bool); ok {
 		vals["ai_suggested"] = aiSug
 	}
+	nextVersion := 1
+	if existing, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.bid.score", []any{[]any{"lead_id", "=", id}}, odoo.SearchOptions{
+		Fields: []string{"version"},
+		Order:  "version desc, id desc",
+		Limit:  1,
+	}); err == nil && len(existing) > 0 {
+		if v := intFromAny(existing[0]["version"]); v > 0 {
+			nextVersion = v + 1
+		}
+	}
 	scoreID, err := g.Odoo.Create(r.Context(), actor.CompanyID, "polo.bid.score", vals)
 	if err != nil {
 		writeOdooError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": scoreID, "legacyUuid": vals["legacy_uuid"]})
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "id": scoreID, "legacyUuid": vals["legacy_uuid"], "version": nextVersion})
 }
 
 func (g *Gateway) handleOpportunityDecisionUnit(w http.ResponseWriter, r *http.Request) {
@@ -640,7 +887,7 @@ func (g *Gateway) handleListCompanies(w http.ResponseWriter, r *http.Request) {
 		domain = append(domain, []any{"country_code", "in", actor.AllowedCountries})
 	}
 	rows, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "res.partner", domain, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "name", "website", "country_id", "country_code", "account_tier", "kam_status"},
+		Fields: []string{"id", "legacy_uuid", "name", "website", "country_id", "country_code", "account_tier", "top_account_rank", "kam_status", "user_id"},
 		Limit:  queryInt(r, "limit", 50, 200),
 		Offset: queryInt(r, "offset", 0, 100000),
 	})
@@ -648,7 +895,223 @@ func (g *Gateway) handleListCompanies(w http.ResponseWriter, r *http.Request) {
 		writeOdooError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": rows, "count": len(rows)})
+
+	partnerIDs := make([]int, 0, len(rows))
+	for _, row := range rows {
+		if pid := intFromAny(row["id"]); pid > 0 {
+			partnerIDs = append(partnerIDs, pid)
+		}
+	}
+
+	// Best-effort parallel Account 360 enrichment for live SPA parity (never 500s on empty/minimal DB!)
+	overridesByPartner := make(map[int][]map[string]any)
+	contractsByPartner := make(map[int][]map[string]any)
+	meetingsByPartner := make(map[int][]map[string]any)
+	crossSellByPartner := make(map[int][]map[string]any)
+	signalsByPartner := make(map[int][]map[string]any)
+
+	if len(partnerIDs) > 0 {
+		var wg sync.WaitGroup
+		var emu sync.Mutex
+		pDom := []any{[]any{"partner_id", "in", partnerIDs}}
+		wg.Add(5)
+		go func() {
+			defer wg.Done()
+			if ovs, e := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.company.field.override", pDom, odoo.SearchOptions{
+				Fields: []string{"id", "partner_id", "field_name", "override_value", "overridden_by_id", "overridden_at"},
+				Limit:  200,
+			}); e == nil {
+				emu.Lock()
+				for _, ov := range ovs {
+					pid := intFromAny(ov["partner_id"])
+					_, by := m2oIDAndName(ov["overridden_by_id"])
+					fk := firstNonEmptyString(ov, "field_name")
+					overridesByPartner[pid] = append(overridesByPartner[pid], map[string]any{
+						"key":        fk,
+						"label":      fk,
+						"value":      firstNonEmptyString(ov, "override_value"),
+						"source":     "override",
+						"verifiedBy": by,
+						"verifiedAt": firstNonEmptyString(ov, "overridden_at"),
+					})
+				}
+				emu.Unlock()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if ctrs, e := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.contract.agreement", pDom, odoo.SearchOptions{
+				Fields: []string{"id", "legacy_uuid", "partner_id", "name", "contract_type", "status", "global_rebate_bps", "expiry_date", "countries_json"},
+				Limit:  200,
+			}); e == nil {
+				emu.Lock()
+				for _, c := range ctrs {
+					pid := intFromAny(c["partner_id"])
+					var countries []string
+					if cj, ok := c["countries_json"].(string); ok && cj != "" {
+						_ = json.Unmarshal([]byte(cj), &countries)
+					}
+					if countries == nil {
+						countries = []string{}
+					}
+					contractsByPartner[pid] = append(contractsByPartner[pid], map[string]any{
+						"id":              firstNonEmptyString(c, "legacy_uuid", "name"),
+						"reference":       firstNonEmptyString(c, "name"),
+						"kind":            stringOrDefault(c["contract_type"], "MSA"),
+						"status":          stringOrDefault(c["status"], "active"),
+						"countries":       countries,
+						"globalRebateBps": intFromAny(c["global_rebate_bps"]),
+						"validUntil":      firstNonEmptyString(c, "expiry_date"),
+						"rateCardSummary": []any{},
+					})
+				}
+				emu.Unlock()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if mtgs, e := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.governance.meeting", pDom, odoo.SearchOptions{
+				Fields: []string{"id", "legacy_uuid", "partner_id", "title", "meeting_type", "held_at"},
+				Limit:  200,
+			}); e == nil {
+				emu.Lock()
+				for _, m := range mtgs {
+					pid := intFromAny(m["partner_id"])
+					meetingsByPartner[pid] = append(meetingsByPartner[pid], map[string]any{
+						"id":               firstNonEmptyString(m, "legacy_uuid", "title"),
+						"title":            firstNonEmptyString(m, "title"),
+						"cadence":          stringOrDefault(m["meeting_type"], "QBR"),
+						"countryCode":      "EU",
+						"scheduledAt":      firstNonEmptyString(m, "held_at"),
+						"owner":            "Account Team",
+						"openActionsCount": 0,
+						"actions":          []any{},
+					})
+				}
+				emu.Unlock()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if cs, e := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.cross.sell", pDom, odoo.SearchOptions{
+				Fields: []string{"id", "legacy_uuid", "partner_id", "offer_name", "status", "estimated_value_micros"},
+				Limit:  200,
+			}); e == nil {
+				emu.Lock()
+				for _, item := range cs {
+					pid := intFromAny(item["partner_id"])
+					est, _ := bodyInt64(item, "estimated_value_micros")
+					crossSellByPartner[pid] = append(crossSellByPartner[pid], map[string]any{
+						"id":                 firstNonEmptyString(item, "legacy_uuid", "offer_name"),
+						"practice":           firstNonEmptyString(item, "offer_name"),
+						"status":             stringOrDefault(item["status"], "whitespace"),
+						"estimatedArrMicros": strconv.FormatInt(est, 10),
+						"owner":              "Unassigned",
+					})
+				}
+				emu.Unlock()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if sigs, e := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.buying.signal", pDom, odoo.SearchOptions{
+				Fields: []string{"id", "legacy_uuid", "partner_id", "source", "theme", "summary", "create_date"},
+				Limit:  200,
+			}); e == nil {
+				emu.Lock()
+				for _, s := range sigs {
+					pid := intFromAny(s["partner_id"])
+					signalsByPartner[pid] = append(signalsByPartner[pid], map[string]any{
+						"id":             firstNonEmptyString(s, "legacy_uuid", "theme"),
+						"source":         stringOrDefault(s["source"], "Internal Note"),
+						"provenance":     "external",
+						"headline":       firstNonEmptyString(s, "summary", "theme"),
+						"relevanceScore": 80,
+						"detectedAt":     firstNonEmptyString(s, "create_date"),
+					})
+				}
+				emu.Unlock()
+			}
+		}()
+		wg.Wait()
+	}
+
+	normalized := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		pid := intFromAny(row["id"])
+		idStr := firstNonEmptyString(row, "legacy_uuid")
+		if idStr == "" {
+			idStr = strconv.Itoa(pid)
+		}
+		tier := strings.ToLower(firstNonEmptyString(row, "account_tier"))
+		if tier != "key" && tier != "top" && tier != "standard" {
+			tier = "standard"
+		}
+		kamStatus := strings.ToLower(firstNonEmptyString(row, "kam_status"))
+		if kamStatus == "" {
+			kamStatus = "active"
+		}
+		cc := extractCountryCode(row)
+		website := firstNonEmptyString(row, "website")
+		domain := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(website, "https://"), "http://"), "www.")
+		if idx := strings.Index(domain, "/"); idx > 0 {
+			domain = domain[:idx]
+		}
+		_, ownerName := m2oIDAndName(row["user_id"])
+		if ownerName == "" {
+			ownerName = "Unassigned"
+		}
+		prov := overridesByPartner[pid]
+		if prov == nil {
+			prov = []map[string]any{}
+		}
+		ctrs := contractsByPartner[pid]
+		if ctrs == nil {
+			ctrs = []map[string]any{}
+		}
+		mtgs := meetingsByPartner[pid]
+		if mtgs == nil {
+			mtgs = []map[string]any{}
+		}
+		cs := crossSellByPartner[pid]
+		if cs == nil {
+			cs = []map[string]any{}
+		}
+		sigs := signalsByPartner[pid]
+		if sigs == nil {
+			sigs = []map[string]any{}
+		}
+
+		acc := map[string]any{
+			"id":                  idStr,
+			"odooPartnerId":       pid,
+			"legacy_uuid":         idStr,
+			"name":                stringOrDefault(row["name"], "Account #"+strconv.Itoa(pid)),
+			"domain":              domain,
+			"website":             website,
+			"countryCode":         cc,
+			"country_code":        cc,
+			"industry":            "Enterprise",
+			"accountTier":         tier,
+			"account_tier":        tier,
+			"kamStatus":           kamStatus,
+			"kam_status":          kamStatus,
+			"kamOwner":            ownerName,
+			"annualRevenueMicros": "0",
+			"currency":            "EUR",
+			"openPipelineMicros":  "0",
+			"provenanceFields":    prov,
+			"contracts":           ctrs,
+			"governanceMeetings":  mtgs,
+			"crossSell":           cs,
+			"signals":             sigs,
+		}
+		if rank := intFromAny(row["top_account_rank"]); rank > 0 {
+			acc["topAccountRank"] = rank
+		}
+		normalized = append(normalized, acc)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": normalized, "count": len(normalized)})
 }
 
 func (g *Gateway) handleCreateCompany(w http.ResponseWriter, r *http.Request) {
@@ -949,3 +1412,65 @@ func boolFromBody(m map[string]any, keys ...string) (bool, bool) {
 	}
 	return false, false
 }
+
+// m2oIDAndName unpacks an Odoo Many2one `[id, "Display Name"]` tuple safely.
+func m2oIDAndName(v any) (idStr string, name string) {
+	switch tv := v.(type) {
+	case []any:
+		if len(tv) >= 1 {
+			if n := intFromAny(tv[0]); n > 0 {
+				idStr = strconv.Itoa(n)
+			}
+		}
+		if len(tv) >= 2 {
+			if s, ok := tv[1].(string); ok {
+				name = strings.TrimSpace(s)
+			}
+		}
+	case float64:
+		if int(tv) > 0 {
+			idStr = strconv.Itoa(int(tv))
+		}
+	case int:
+		if tv > 0 {
+			idStr = strconv.Itoa(tv)
+		}
+	case string:
+		name = strings.TrimSpace(tv)
+	}
+	return idStr, name
+}
+
+func extractCountryCode(row map[string]any) string {
+	if cc := firstNonEmptyString(row, "country_code", "countryCode"); cc != "" {
+		return strings.ToUpper(cc)
+	}
+	_, name := m2oIDAndName(row["country_id"])
+	if len(name) == 2 {
+		return strings.ToUpper(name)
+	}
+	switch strings.ToLower(name) {
+	case "france":
+		return "FR"
+	case "germany", "deutschland":
+		return "DE"
+	case "spain", "españa":
+		return "ES"
+	case "united kingdom":
+		return "GB"
+	case "united states":
+		return "US"
+	case "italy":
+		return "IT"
+	case "netherlands":
+		return "NL"
+	case "belgium":
+		return "BE"
+	case "switzerland":
+		return "CH"
+	case "luxembourg":
+		return "LU"
+	}
+	return "EU"
+}
+

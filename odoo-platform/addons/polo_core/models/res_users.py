@@ -77,10 +77,37 @@ class ResUsers(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        from odoo.exceptions import AccessError
+        from .mixins import set_rls_company
+        Partner = self.env['res.partner'].sudo()
+        allowed_cids = set(self.env.user.company_ids.ids)
+        if self.env.user.company_id:
+            allowed_cids.add(self.env.user.company_id.id)
         for vals in vals_list:
             if not vals.get('legacy_uuid'):
                 vals['legacy_uuid'] = str(uuid.uuid4())
+            cid = vals.get('company_id') or (self.env.company.id if self.env.company else None)
+            if cid:
+                if not self.env.su and int(cid) not in allowed_cids:
+                    raise AccessError('Cross-tenant user creation is strictly prohibited.')
+                set_rls_company(self.env, cid)
+                if not vals.get('partner_id'):
+                    # Odoo's _inherits creates res.partner with company_id=NULL because
+                    # res.users shadows company_id. Explicitly scope the user's partner
+                    # to the tenant company_id for multi-tenant isolation & FORCE RLS.
+                    partner = Partner.with_company(cid).create({
+                        'name': vals.get('name') or vals.get('login') or 'User',
+                        'email': vals.get('email') or False,
+                        'company_id': cid,
+                    })
+                    vals['partner_id'] = partner.id
         return super().create(vals_list)
+
+    def _check_credentials(self, credential, env):
+        from .mixins import set_rls_company
+        if self and self.company_id:
+            set_rls_company(self.env, self.company_id.id)
+        return super()._check_credentials(credential, env)
 
     def get_polo_permissions(self, company=None):
         """Return the set of canonical permission keys granted to this user in DB.

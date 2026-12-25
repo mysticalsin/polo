@@ -21,6 +21,7 @@ import (
 	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/odoo"
 	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/ratelimit"
 	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/realtime"
+	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/scim"
 	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/serum"
 	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/webhooks"
 )
@@ -35,21 +36,24 @@ var nonVersionedAPIPaths = map[string]bool{
 	"/api/openapi.yaml": true,
 }
 
-// Gateway owns the REST API BFF router, webhook ingress, realtime hub, and Odoo/Rust/Python bridges.
+// Gateway owns the REST API BFF router, SCIM 2.0 server, webhook ingress, realtime hub, and Odoo/Rust/Python bridges.
 type Gateway struct {
-	Config      *config.Config
-	Odoo        odoo.Client
-	Redis       *redis.Client
-	Auth        *auth.Authenticator
-	Limiter     *ratelimit.Limiter
-	Serum       *serum.Evaluator
-	Webhooks    *webhooks.IngressHandler
-	Dispatcher  *webhooks.Dispatcher
-	Realtime    *realtime.Hub
-	Metrics     *metrics.Registry
-	ProxyClient *http.Client
-	APIRateMax  int
-	APIRateWin  time.Duration
+	Config           *config.Config
+	Odoo             odoo.Client
+	Redis            *redis.Client
+	Auth             *auth.Authenticator
+	SecurityPolicies *auth.OdooSecurityPolicyStore
+	Sessions         *auth.SessionTracker
+	SCIM             *scim.Server
+	Limiter          *ratelimit.Limiter
+	Serum            *serum.Evaluator
+	Webhooks         *webhooks.IngressHandler
+	Dispatcher       *webhooks.Dispatcher
+	Realtime         *realtime.Hub
+	Metrics          *metrics.Registry
+	ProxyClient      *http.Client
+	APIRateMax       int
+	APIRateWin       time.Duration
 }
 
 // NewGateway creates a wired API gateway instance.
@@ -68,20 +72,36 @@ func NewGateway(
 	if cfg != nil && rtHub != nil && rtHub.S2SSecret == "" {
 		rtHub.ConfigureSecurity(cfg.PoloS2SSecret, cfg.AllowedOrigins, cfg.IsProduction())
 	}
+	policyStore := auth.NewOdooSecurityPolicyStore(oc, rdb)
+	var sessions *auth.SessionTracker
+	if authenticator != nil {
+		if existing, ok := authenticator.PolicyProvider.(*auth.OdooSecurityPolicyStore); ok && existing != nil {
+			policyStore = existing
+		} else {
+			authenticator.ConfigureEnterpriseIAM(rdb, policyStore)
+		}
+		sessions = authenticator.Sessions
+	}
+	if sessions == nil {
+		sessions = auth.NewSessionTracker(rdb)
+	}
 	return &Gateway{
-		Config:      cfg,
-		Odoo:        oc,
-		Redis:       rdb,
-		Auth:        authenticator,
-		Limiter:     limiter,
-		Serum:       serumEval,
-		Webhooks:    ingress,
-		Dispatcher:  dispatcher,
-		Realtime:    rtHub,
-		Metrics:     reg,
-		ProxyClient: &http.Client{Timeout: 30 * time.Second},
-		APIRateMax:  300,
-		APIRateWin:  time.Minute,
+		Config:           cfg,
+		Odoo:             oc,
+		Redis:            rdb,
+		Auth:             authenticator,
+		SecurityPolicies: policyStore,
+		Sessions:         sessions,
+		SCIM:             scim.NewServer(authenticator, oc, rdb),
+		Limiter:          limiter,
+		Serum:            serumEval,
+		Webhooks:         ingress,
+		Dispatcher:       dispatcher,
+		Realtime:         rtHub,
+		Metrics:          reg,
+		ProxyClient:      &http.Client{Timeout: 30 * time.Second},
+		APIRateMax:       300,
+		APIRateWin:       time.Minute,
 	}
 }
 
@@ -108,11 +128,16 @@ func (g *Gateway) Handler() http.Handler {
 	r.Post("/webhooks/dust", g.Webhooks.HandleDustWebhook)
 	r.Post("/webhooks/clerk", g.Webhooks.HandleClerkWebhook)
 
+	// ===== RFC 7643/7644 SCIM 2.0 Provisioning Server (Bearer "scim"/"admin" scope — NEVER public!) =====
+	if g.SCIM != nil {
+		r.Mount("/scim/v2", g.SCIM.Routes())
+	}
+
 	// ===== Unversioned Realtime WebSockets (EXEMPT from /api/* rewrite!) =====
-	r.With(g.Auth.RequireAuth).Get("/api/realtime", g.Realtime.HandleRealtimeWS)
-	r.With(g.Auth.RequireAuth).Get("/api/yjs-sync", g.Realtime.HandleYjsSyncWS)
-	r.With(g.Auth.RequireAuth).Get("/api/v1/realtime", g.Realtime.HandleRealtimeWS)
-	r.With(g.Auth.RequireAuth).Get("/api/v1/yjs-sync", g.Realtime.HandleYjsSyncWS)
+	r.With(g.Auth.RequireAuth, g.tenantSecurityPolicyMiddleware).Get("/api/realtime", g.Realtime.HandleRealtimeWS)
+	r.With(g.Auth.RequireAuth, g.tenantSecurityPolicyMiddleware).Get("/api/yjs-sync", g.Realtime.HandleYjsSyncWS)
+	r.With(g.Auth.RequireAuth, g.tenantSecurityPolicyMiddleware).Get("/api/v1/realtime", g.Realtime.HandleRealtimeWS)
+	r.With(g.Auth.RequireAuth, g.tenantSecurityPolicyMiddleware).Get("/api/v1/yjs-sync", g.Realtime.HandleYjsSyncWS)
 
 	// ===== Unversioned Public Booking & Signing Aliases =====
 	r.Get("/book/{slug}", g.handlePublicBooking)
@@ -165,11 +190,16 @@ func (g *Gateway) Handler() http.Handler {
 		// Authenticated /api/v1 Endpoints
 		v1.Group(func(authed chi.Router) {
 			authed.Use(g.Auth.RequireAuth)
+			authed.Use(g.tenantSecurityPolicyMiddleware)
 			authed.Use(g.apiRateLimitMiddleware)
 			authed.Use(g.idempotencyMiddleware)
 
-			// Bank-Grade System Posture & 4-Eyes Maker-Checker Approval Queue
+			// Bank-Grade System Posture, Security Policy, BYOK Keys, SIEM & 4-Eyes Maker-Checker Approval Queue
 			authed.Get("/system/posture", g.handleSystemPosture)
+			authed.With(auth.RequireRole("Admin")).Get("/security/policy", g.handleGetSecurityPolicy)
+			authed.With(auth.RequireRole("Admin")).Get("/tenant-keys", g.handleListTenantKeys)
+			authed.With(auth.RequireRole("Admin"), auth.RequireHumanActor).Post("/tenant-keys/rotate", g.handleRotateTenantKey)
+			authed.With(auth.RequireRole("Admin")).Get("/siem/sinks", g.handleListSIEMSinks)
 			authed.Get("/approvals", g.handleListApprovals)
 			authed.With(auth.RequireHumanActor).Post("/approvals", g.handleCreateApproval)
 			authed.With(auth.RequireHumanActor).Post("/approvals/{id}/approve", g.handleDecideApproval("approve"))
@@ -230,6 +260,7 @@ func (g *Gateway) Handler() http.Handler {
 			authed.With(auth.RequirePermission("proposals:read")).Get("/bid-workspaces", g.handleListBidWorkspaces)
 			authed.With(auth.RequirePermission("proposals:read")).Get("/bid-workspaces/{workspaceId}", g.handleGetBidWorkspace)
 			authed.With(auth.RequirePermission("proposals:read")).Get("/bid-workspaces/{workspaceId}/matrix", g.handleBidWorkspaceMatrix)
+			authed.With(auth.RequirePermission("proposals:write"), auth.RequireHumanActor).Patch("/bid-workspaces/{workspaceId}/review-issues/{issueId}", g.handleUpdateReviewIssue)
 			authed.With(auth.RequirePermission("proposals:write"), auth.RequireHumanActor).Post("/bid-workspaces/{workspaceId}/gates/{gate}", g.handleBidWorkspaceGate)
 			authed.With(auth.RequirePermission("proposals:read")).Get("/bid-workspaces/{workspaceId}/rfp/{orchestrationId}/stream", g.Realtime.HandleRFPStreamSSE)
 			authed.With(auth.RequirePermission("proposals:read")).Get("/bid-facts", g.handleListBidFacts)
@@ -299,12 +330,8 @@ func (g *Gateway) Handler() http.Handler {
 			authed.With(auth.RequirePermission("integrations:write")).Delete("/integrations/microsoft/mail/disconnect", g.handleOAuthDisconnect("microsoft/mail"))
 			authed.With(auth.RequirePermission("integrations:write")).Get("/integrations/slack/oauth/start", g.handleOAuthStart("slack"))
 			authed.With(auth.RequirePermission("integrations:write")).Delete("/integrations/slack/disconnect", g.handleOAuthDisconnect("slack"))
-			authed.With(auth.RequirePermission("integrations:read")).Get("/integrations/slack/channels", func(w http.ResponseWriter, r *http.Request) {
-				writeJSON(w, http.StatusOK, map[string]any{"channels": []any{}})
-			})
-			authed.With(auth.RequirePermission("integrations:read")).Get("/integrations/slack/workspace", func(w http.ResponseWriter, r *http.Request) {
-				writeJSON(w, http.StatusOK, map[string]any{"connected": g.Config.SlackSigningSecret != ""})
-			})
+			authed.With(auth.RequirePermission("integrations:read")).Get("/integrations/slack/channels", g.handleSlackChannels)
+			authed.With(auth.RequirePermission("integrations:read")).Get("/integrations/slack/workspace", g.handleSlackWorkspace)
 			authed.With(auth.RequirePermission("integrations:read")).Get("/integrations/webhooks", g.handleWebhookSubscriptions)
 
 			// Customer Success & Service Desk
@@ -320,9 +347,10 @@ func (g *Gateway) Handler() http.Handler {
 			authed.With(auth.RequirePermission("reports:read")).Get("/analytics/workload", g.handleAnalyticsWorkload)
 			authed.With(auth.RequirePermission("reports:read")).Get("/forecasts/projection", g.handleForecastsProjection)
 
-			// Audit Logs (Read-Only role NEVER has audit-log:read!)
+			// Audit Logs & Signed Evidence Bundle (Read-Only role NEVER has audit-log:read!)
 			authed.With(auth.RequirePermission("audit-log:read")).Get("/audit-logs", g.handleAuditLogs)
 			authed.With(auth.RequirePermission("audit-log:read")).Post("/audit-logs/verify-chain", g.handleVerifyAuditChain)
+			authed.With(auth.RequirePermission("audit-log:read"), auth.RequireHumanActor).Get("/audit-logs/export-bundle", g.handleAuditExportBundle)
 
 			// Migrations (no undecorated server.redis crash!)
 			authed.With(auth.RequirePermission("settings:write")).Get("/migrations", g.handleMigrations)

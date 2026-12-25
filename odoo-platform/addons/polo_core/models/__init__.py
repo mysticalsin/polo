@@ -3,8 +3,10 @@ from . import fields_ext
 from . import mixins
 from . import res_company
 from . import res_users
+from . import ir_http
 from . import ir_attachment_ext
 from . import mail_message_ext
+from . import discuss_channel
 from . import polo_access_group
 from . import polo_rbac
 from . import polo_audit_log
@@ -18,4 +20,5 @@ from . import polo_settings
 from . import polo_analytics
 from . import polo_migration
 from . import polo_gdpr
+from . import polo_siem
 from . import polo_platform

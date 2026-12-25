@@ -79,6 +79,9 @@ type wsClient struct {
 
 type yjsRoom struct {
 	mu                sync.Mutex
+	companyID         int
+	companyUUID       string
+	docID             string
 	clients           map[*websocket.Conn]struct{}
 	updates           [][]byte
 	compactedSnapshot *YjsCompactedSnapshot
@@ -600,7 +603,8 @@ func writeSSEEvent(w io.Writer, event string, payload any) {
 }
 
 // HandleYjsSyncWS serves WS /api/yjs-sync (and /api/v1/yjs-sync), relaying CRDT frames across
-// tenant-scoped rooms and forwarding compaction/encryption requests to Rust polo-engine (/v1/crdt/compact).
+// tenant-scoped rooms, hydrating cold rooms from Odoo PostgreSQL via S2S on Redis cache miss,
+// forwarding compaction to Rust polo-engine (/v1/crdt/compact), and flushing durably on disconnect.
 func (h *Hub) HandleYjsSyncWS(w http.ResponseWriter, r *http.Request) {
 	actor, ok := auth.FromContext(r.Context())
 	if !ok {
@@ -628,16 +632,40 @@ func (h *Hub) HandleYjsSyncWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	roomKey := fmt.Sprintf("%d:%s", actor.CompanyID, docID)
-	room := h.getOrCreateYjsRoom(roomKey)
+	room := h.getOrCreateYjsRoom(roomKey, actor.CompanyID, actor.CompanyUUID, docID)
+
+	// Cold room hydration: check Redis -> in-memory -> Odoo S2S PostgreSQL snapshot!
+	snap, hasSnap := h.GetYjsSnapshot(r.Context(), actor.CompanyID, docID)
+
 	room.mu.Lock()
+	if hasSnap && snap != nil && room.compactedSnapshot == nil {
+		cp := *snap
+		room.compactedSnapshot = &cp
+	}
+	initialSnap := room.compactedSnapshot
 	room.clients[conn] = struct{}{}
 	room.mu.Unlock()
+
+	// Send durable snapshot state to the joining client if present
+	if initialSnap != nil && initialSnap.CompactedUpdate != "" {
+		if rawSnap, decErr := base64.StdEncoding.DecodeString(initialSnap.CompactedUpdate); decErr == nil && len(rawSnap) > 0 {
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_ = conn.WriteMessage(websocket.BinaryMessage, rawSnap)
+		}
+	}
 
 	defer func() {
 		room.mu.Lock()
 		delete(room.clients, conn)
+		isLastClient := len(room.clients) == 0
+		hasPending := len(room.updates) > 0 || room.compactedSnapshot != nil
 		room.mu.Unlock()
 		_ = conn.Close()
+		if isLastClient && hasPending {
+			flushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = h.FlushDocument(flushCtx, actor.CompanyID, docID)
+		}
 	}()
 
 	for {
@@ -650,10 +678,18 @@ func (h *Hub) HandleYjsSyncWS(w http.ResponseWriter, r *http.Request) {
 			cp := append([]byte(nil), data...)
 			room.updates = append(room.updates, cp)
 			// Forward to Rust polo-engine compaction every 100 updates
-			if len(room.updates) >= 100 && h.PoloEngineURL != "" {
+			if len(room.updates) >= 100 {
 				batch := room.updates
 				room.updates = nil
-				go h.compactWithRustEngine(actor.CompanyID, actor.CompanyUUID, docID, batch)
+				if h.PoloEngineURL != "" {
+					go h.compactWithRustEngine(actor.CompanyID, actor.CompanyUUID, docID, batch)
+				} else {
+					go func(b [][]byte) {
+						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer cancel()
+						_ = h.storeFallbackBatch(ctx, actor.CompanyID, docID, b)
+					}(batch)
+				}
 			}
 		}
 		for peer := range room.clients {
@@ -667,7 +703,7 @@ func (h *Hub) HandleYjsSyncWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Hub) getOrCreateYjsRoom(roomKey string) *yjsRoom {
+func (h *Hub) getOrCreateYjsRoom(roomKey string, companyID int, companyUUID, docID string) *yjsRoom {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	room, ok := h.yjsRooms[roomKey]
@@ -682,13 +718,19 @@ func (h *Hub) getOrCreateYjsRoom(roomKey string) *yjsRoom {
 				}
 			}
 		}
-		room = &yjsRoom{clients: make(map[*websocket.Conn]struct{})}
+		room = &yjsRoom{
+			companyID:   companyID,
+			companyUUID: companyUUID,
+			docID:       docID,
+			clients:     make(map[*websocket.Conn]struct{}),
+		}
 		h.yjsRooms[roomKey] = room
 	}
 	return room
 }
 
-// GetYjsSnapshot returns the latest compacted Yjs CRDT snapshot for a tenant document (Redis or in-memory).
+// GetYjsSnapshot returns the latest compacted Yjs CRDT snapshot for a tenant document,
+// checking Redis -> in-memory -> durable Odoo PostgreSQL S2S (`GET /polo/internal/v1/yjs/snapshot?doc_id=...`).
 func (h *Hub) GetYjsSnapshot(ctx context.Context, companyID int, docID string) (*YjsCompactedSnapshot, bool) {
 	roomKey := fmt.Sprintf("%d:%s", companyID, docID)
 	rKey := fmt.Sprintf("tenant:%d:yjs:snapshot:%s", companyID, docID)
@@ -703,23 +745,224 @@ func (h *Hub) GetYjsSnapshot(ctx context.Context, companyID int, docID string) (
 	h.mu.RLock()
 	snap, ok := h.yjsSnapshots[roomKey]
 	h.mu.RUnlock()
-	if !ok || snap == nil {
+	if ok && snap != nil && snap.CompactedUpdate != "" {
+		cp := *snap
+		return &cp, true
+	}
+
+	// Cold room hydration from Odoo PostgreSQL via S2S
+	hydrated, ok := h.hydrateYjsSnapshotFromOdoo(ctx, companyID, docID)
+	if !ok || hydrated == nil {
 		return nil, false
 	}
-	cp := *snap
+	h.cacheYjsSnapshot(ctx, companyID, docID, hydrated)
+	cp := *hydrated
 	return &cp, true
 }
 
-func (h *Hub) compactWithRustEngine(companyID int, orgID, docID string, updates [][]byte) {
-	if h.PoloEngineURL == "" || len(updates) == 0 {
+// FlushDocument compacts any buffered Yjs updates for (companyID, docID) and durably persists
+// the latest base64-encoded compacted snapshot to Odoo PostgreSQL via S2S `POST /polo/internal/v1/yjs/snapshot`.
+func (h *Hub) FlushDocument(ctx context.Context, companyID int, docID string) error {
+	roomKey := fmt.Sprintf("%d:%s", companyID, docID)
+
+	h.mu.RLock()
+	room := h.yjsRooms[roomKey]
+	existingSnap := h.yjsSnapshots[roomKey]
+	h.mu.RUnlock()
+
+	var batch [][]byte
+	var orgID string
+	var roomSnap *YjsCompactedSnapshot
+
+	if room != nil {
+		room.mu.Lock()
+		orgID = room.companyUUID
+		if len(room.updates) > 0 {
+			batch = room.updates
+			room.updates = nil
+		}
+		if room.compactedSnapshot != nil {
+			cp := *room.compactedSnapshot
+			roomSnap = &cp
+		}
+		room.mu.Unlock()
+	}
+	if orgID == "" {
+		orgID = strconv.Itoa(companyID)
+	}
+	if roomSnap == nil && existingSnap != nil {
+		cp := *existingSnap
+		roomSnap = &cp
+	}
+
+	if len(batch) > 0 {
+		// Prepend existing compacted bytes so historical state is preserved across flushes
+		if roomSnap != nil && roomSnap.CompactedUpdate != "" {
+			if prevBytes, err := base64.StdEncoding.DecodeString(roomSnap.CompactedUpdate); err == nil && len(prevBytes) > 0 {
+				batch = append([][]byte{prevBytes}, batch...)
+			}
+		}
+		if h.PoloEngineURL != "" {
+			if snap, ok := h.compactWithRustEngineCtx(ctx, companyID, orgID, docID, batch); ok && snap != nil {
+				return h.persistYjsSnapshotToOdoo(ctx, companyID, docID, snap)
+			}
+		}
+		return h.storeFallbackBatch(ctx, companyID, docID, batch)
+	}
+
+	if roomSnap != nil && roomSnap.CompactedUpdate != "" {
+		return h.persistYjsSnapshotToOdoo(ctx, companyID, docID, roomSnap)
+	}
+	return nil
+}
+
+func (h *Hub) storeFallbackBatch(ctx context.Context, companyID int, docID string, batch [][]byte) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	var merged bytes.Buffer
+	for _, b := range batch {
+		merged.Write(b)
+	}
+	snap := &YjsCompactedSnapshot{
+		CompactedUpdate: base64.StdEncoding.EncodeToString(merged.Bytes()),
+		UpdatesMerged:   len(batch),
+		InputBytes:      merged.Len(),
+		CompactedBytes:  merged.Len(),
+		Encrypted:       false,
+		CompactedAt:     time.Now().UTC().Format(time.RFC3339),
+	}
+	h.cacheYjsSnapshot(ctx, companyID, docID, snap)
+	return h.persistYjsSnapshotToOdoo(ctx, companyID, docID, snap)
+}
+
+func (h *Hub) cacheYjsSnapshot(ctx context.Context, companyID int, docID string, snap *YjsCompactedSnapshot) {
+	if snap == nil || snap.CompactedUpdate == "" {
 		return
+	}
+	roomKey := fmt.Sprintf("%d:%s", companyID, docID)
+	rKey := fmt.Sprintf("tenant:%d:yjs:snapshot:%s", companyID, docID)
+	if h.Redis != nil {
+		if stored, err := json.Marshal(snap); err == nil {
+			_ = h.Redis.Set(ctx, rKey, stored, 24*time.Hour).Err()
+		}
+	}
+	cp := *snap
+	h.mu.Lock()
+	if len(h.yjsSnapshots) > 2000 {
+		h.yjsSnapshots = make(map[string]*YjsCompactedSnapshot)
+	}
+	h.yjsSnapshots[roomKey] = &cp
+	room := h.yjsRooms[roomKey]
+	h.mu.Unlock()
+	if room != nil {
+		cpRoom := cp
+		room.mu.Lock()
+		room.compactedSnapshot = &cpRoom
+		room.mu.Unlock()
+	}
+}
+
+func (h *Hub) hydrateYjsSnapshotFromOdoo(ctx context.Context, companyID int, docID string) (*YjsCompactedSnapshot, bool) {
+	if h.Odoo == nil || companyID <= 0 || strings.TrimSpace(docID) == "" {
+		return nil, false
+	}
+	var raw map[string]any
+	path := "/polo/internal/v1/yjs/snapshot?doc_id=" + url.QueryEscape(docID)
+	status, err := h.Odoo.CallS2S(ctx, http.MethodGet, path, companyID, nil, &raw)
+	if err != nil || status != http.StatusOK || raw == nil {
+		return nil, false
+	}
+	if inner, ok := raw["snapshot"].(map[string]any); ok {
+		raw = inner
+	} else if inner, ok := raw["data"].(map[string]any); ok {
+		raw = inner
+	}
+
+	var updateB64 string
+	for _, k := range []string{"compacted_update", "snapshot_b64", "state_b64", "snapshot"} {
+		if s, ok := raw[k].(string); ok && strings.TrimSpace(s) != "" {
+			updateB64 = strings.TrimSpace(s)
+			break
+		}
+	}
+	if updateB64 == "" {
+		return nil, false
+	}
+	var stateVec string
+	for _, k := range []string{"state_vector", "state_vector_b64"} {
+		if s, ok := raw[k].(string); ok && strings.TrimSpace(s) != "" {
+			stateVec = strings.TrimSpace(s)
+			break
+		}
+	}
+	var compactedAt string
+	for _, k := range []string{"compacted_at", "updated_at", "write_date"} {
+		if s, ok := raw[k].(string); ok && strings.TrimSpace(s) != "" {
+			compactedAt = strings.TrimSpace(s)
+			break
+		}
+	}
+	if compactedAt == "" {
+		compactedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	updatesMerged := 0
+	if n, ok := raw["updates_merged"].(float64); ok {
+		updatesMerged = int(n)
+	}
+	compactedBytes := 0
+	if n, ok := raw["compacted_bytes"].(float64); ok {
+		compactedBytes = int(n)
+	} else if dec, err := base64.StdEncoding.DecodeString(updateB64); err == nil {
+		compactedBytes = len(dec)
+	}
+	return &YjsCompactedSnapshot{
+		CompactedUpdate: updateB64,
+		StateVector:     stateVec,
+		UpdatesMerged:   updatesMerged,
+		CompactedBytes:  compactedBytes,
+		CompactedAt:     compactedAt,
+	}, true
+}
+
+func (h *Hub) persistYjsSnapshotToOdoo(ctx context.Context, companyID int, docID string, snap *YjsCompactedSnapshot) error {
+	if h.Odoo == nil || companyID <= 0 || strings.TrimSpace(docID) == "" || snap == nil || snap.CompactedUpdate == "" {
+		return nil
+	}
+	payload := map[string]any{
+		"company_id":       companyID,
+		"doc_id":           docID,
+		"state_b64":        snap.CompactedUpdate,
+		"snapshot_b64":     snap.CompactedUpdate,
+		"compacted_update": snap.CompactedUpdate,
+		"state_vector_b64": snap.StateVector,
+		"state_vector":     snap.StateVector,
+		"updates_merged":   snap.UpdatesMerged,
+		"compacted_bytes":  snap.CompactedBytes,
+		"compacted_at":     snap.CompactedAt,
+	}
+	_, err := h.Odoo.CallS2S(ctx, http.MethodPost, "/polo/internal/v1/yjs/snapshot", companyID, payload, nil)
+	return err
+}
+
+func (h *Hub) compactWithRustEngine(companyID int, orgID, docID string, updates [][]byte) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if snap, ok := h.compactWithRustEngineCtx(ctx, companyID, orgID, docID, updates); ok && snap != nil {
+		_ = h.persistYjsSnapshotToOdoo(ctx, companyID, docID, snap)
+	}
+}
+
+func (h *Hub) compactWithRustEngineCtx(ctx context.Context, companyID int, orgID, docID string, updates [][]byte) (*YjsCompactedSnapshot, bool) {
+	if h.PoloEngineURL == "" || len(updates) == 0 {
+		return nil, false
 	}
 	h.mu.RLock()
 	s2sSecret := h.S2SSecret
 	isProd := h.IsProduction
 	h.mu.RUnlock()
 	if s2sSecret == "" && isProd {
-		return
+		return nil, false
 	}
 
 	encoded := make([]string, len(updates))
@@ -734,51 +977,32 @@ func (h *Hub) compactWithRustEngine(companyID int, orgID, docID string, updates 
 		"updates":   encoded,
 		"encrypted": false,
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.PoloEngineURL+"/v1/crdt/compact", bytes.NewReader(body))
 	if err != nil {
-		return
+		return nil, false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if s2sSecret != "" {
 		if err := odoo.SignS2SRequest(req, s2sSecret, body); err != nil {
-			return
+			return nil, false
 		}
 	}
 	resp, err := h.HTTPClient.Do(req)
 	if err != nil {
-		return
+		return nil, false
 	}
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || len(respBytes) == 0 {
-		return
+		return nil, false
 	}
 	var snap YjsCompactedSnapshot
 	if err := json.Unmarshal(respBytes, &snap); err != nil || snap.CompactedUpdate == "" {
-		return
+		return nil, false
 	}
 	snap.CompactedAt = time.Now().UTC().Format(time.RFC3339)
 
-	roomKey := fmt.Sprintf("%d:%s", companyID, docID)
-	rKey := fmt.Sprintf("tenant:%d:yjs:snapshot:%s", companyID, docID)
-	if h.Redis != nil {
-		if stored, err := json.Marshal(&snap); err == nil {
-			_ = h.Redis.Set(ctx, rKey, stored, 24*time.Hour).Err()
-		}
-	}
-	h.mu.Lock()
-	if len(h.yjsSnapshots) > 2000 {
-		h.yjsSnapshots = make(map[string]*YjsCompactedSnapshot)
-	}
-	h.yjsSnapshots[roomKey] = &snap
-	room := h.yjsRooms[roomKey]
-	h.mu.Unlock()
-	if room != nil {
-		room.mu.Lock()
-		room.compactedSnapshot = &snap
-		room.mu.Unlock()
-	}
+	h.cacheYjsSnapshot(ctx, companyID, docID, &snap)
+	return &snap, true
 }

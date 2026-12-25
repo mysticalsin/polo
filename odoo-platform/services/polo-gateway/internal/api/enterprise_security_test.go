@@ -188,6 +188,8 @@ func TestCISOAuditHigh1High2High3High6Regressions(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":[]}`))
+		case r.URL.Path == "/polo/internal/v1/security/policy":
+			_, _ = w.Write([]byte(`{"company_id":7,"ip_allowlist_cidrs":[],"require_mfa_for_approvals":false,"scim_enabled":true}`))
 		case r.URL.Path == "/polo/internal/v1/system/posture":
 			_, _ = w.Write([]byte(`{"company_id":7,"pg_user_is_superuser":true,"pg_user_bypass_rls":true}`))
 		case strings.HasPrefix(r.URL.Path, "/polo/internal/v1/approvals/"):

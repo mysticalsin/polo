@@ -22,6 +22,7 @@ import (
 	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/realtime"
 	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/serum"
 	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/webhooks"
+	"github.com/mysticalsin/polo/odoo-platform/services/polo-gateway/internal/workers"
 )
 
 func main() {
@@ -106,6 +107,8 @@ func main() {
 		Redis: rdb,
 	}
 	authenticator := auth.NewAuthenticator(cfg, apiKeyVerifier, identityResolver)
+	secPolicyStore := auth.NewOdooSecurityPolicyStore(odooClient, rdb)
+	authenticator.ConfigureEnterpriseIAM(rdb, secPolicyStore)
 
 	ingress := webhooks.NewIngressHandler(cfg, odooClient, rdb, reg)
 	ingress.DustLookup = &webhooks.OdooDustOrgLookup{Odoo: odooClient}
@@ -161,6 +164,14 @@ func main() {
 		}
 	}()
 
+	// Background Enrichment Worker (cleanly cancellable; zero public egress in onprem_airgapped mode!)
+	var stopEnrichment func()
+	if cfg.EnrichmentWorkerEnabled {
+		enrichWorker := workers.NewEnrichmentWorker(odooClient, cfg, logger)
+		stopEnrichment = enrichWorker.Start(context.Background())
+		logger.Info("started background enrichment worker", "interval", cfg.EnrichmentPollInterval.String(), "mode", cfg.DeploymentMode)
+	}
+
 	errCh := make(chan error, 2)
 	go func() {
 		logger.Info("starting polo-gateway REST API server", "addr", cfg.APIListenAddr, "env", cfg.Environment)
@@ -186,6 +197,9 @@ func main() {
 	}
 
 	close(stopSweep)
+	if stopEnrichment != nil {
+		stopEnrichment()
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 

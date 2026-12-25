@@ -372,8 +372,8 @@ func (g *Gateway) handleSerumEvaluate(w http.ResponseWriter, r *http.Request) {
 
 func (g *Gateway) handleSerumControlPlane(w http.ResponseWriter, r *http.Request) {
 	actor, _ := auth.FromContext(r.Context())
-	versions, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.serum.config.version", nil, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "environment", "config_key", "policy_name", "version_number", "status", "config_json", "change_reason", "write_date"},
+	rawVersions, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.serum.config.version", nil, odoo.SearchOptions{
+		Fields: []string{"id", "legacy_uuid", "environment", "config_key", "policy_name", "version_number", "status", "config_json", "change_reason", "write_date", "write_uid"},
 		Order:  "write_date desc, id desc",
 		Limit:  100,
 	})
@@ -381,16 +381,131 @@ func (g *Gateway) handleSerumControlPlane(w http.ResponseWriter, r *http.Request
 		writeOdooError(w, err)
 		return
 	}
-	invocations, _ := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.ai.invocation", nil, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "provider", "model_name", "prompt_sha256", "response_sha256", "tokens_in", "tokens_out", "cost_micros", "status", "create_date"},
+	rawInvocations, _ := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.ai.invocation", nil, odoo.SearchOptions{
+		Fields: []string{"id", "legacy_uuid", "provider", "model_name", "feature_key", "prompt_sha256", "response_sha256", "prompt_preview_scrubbed", "tokens_in", "tokens_out", "cost_micros", "status", "invoked_at", "create_date"},
 		Order:  "create_date desc, id desc",
 		Limit:  50,
 	})
-	connectors, _ := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.serum.connector.test", nil, odoo.SearchOptions{
+	rawConnectors, _ := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.serum.connector.test", nil, odoo.SearchOptions{
 		Fields: []string{"id", "legacy_uuid", "connector_key", "passed", "summary", "latency_ms", "tested_at"},
 		Order:  "id desc",
 		Limit:  50,
 	})
+
+	activeEnv := "dev"
+	if g.Config != nil && g.Config.SerumEnvironment != "" {
+		activeEnv = g.Config.SerumEnvironment
+	}
+
+	versions := make([]map[string]any, 0, len(rawVersions))
+	for _, v := range rawVersions {
+		idStr := firstNonEmptyString(v, "legacy_uuid")
+		if idStr == "" {
+			idStr = strconv.Itoa(intFromAny(v["id"]))
+		}
+		surface := firstNonEmptyString(v, "config_key", "surface")
+		if surface == "" {
+			surface = "agents"
+		}
+		envVal := firstNonEmptyString(v, "environment")
+		if envVal == "" {
+			envVal = activeEnv
+		}
+		st := strings.ToLower(firstNonEmptyString(v, "status"))
+		if st == "" {
+			st = "draft"
+		}
+		verNum := intFromAny(v["version_number"])
+		if verNum <= 0 {
+			verNum = 1
+		}
+		_, updatedBy := m2oIDAndName(v["write_uid"])
+		if updatedBy == "" {
+			updatedBy = "SERUM Admin"
+		}
+		cfgObj := map[string]any{}
+		if rawCfg, ok := v["config_json"].(string); ok && strings.TrimSpace(rawCfg) != "" {
+			_ = json.Unmarshal([]byte(rawCfg), &cfgObj)
+		}
+		versions = append(versions, map[string]any{
+			"id":          idStr,
+			"surface":     surface,
+			"config_key":  surface,
+			"environment": envVal,
+			"version":     verNum,
+			"status":      st,
+			"updatedBy":   updatedBy,
+			"updatedAt":   firstNonEmptyString(v, "write_date"),
+			"summary":     firstNonEmptyString(v, "change_reason", "policy_name"),
+			"configJson":  cfgObj,
+		})
+	}
+
+	invocations := make([]map[string]any, 0, len(rawInvocations))
+	for _, inv := range rawInvocations {
+		idStr := firstNonEmptyString(inv, "legacy_uuid")
+		if idStr == "" {
+			idStr = strconv.Itoa(intFromAny(inv["id"]))
+		}
+		costMicros, _ := bodyInt64(inv, "cost_micros")
+		tokensUsed := intFromAny(inv["tokens_in"]) + intFromAny(inv["tokens_out"])
+		pHash := firstNonEmptyString(inv, "prompt_sha256")
+		if len(pHash) > 12 {
+			pHash = pHash[:12]
+		}
+		rHash := firstNonEmptyString(inv, "response_sha256")
+		if len(rHash) > 12 {
+			rHash = rHash[:12]
+		}
+		invocations = append(invocations, map[string]any{
+			"id":              idStr,
+			"occurredAt":      firstNonEmptyString(inv, "invoked_at", "create_date"),
+			"provider":        stringOrDefault(inv["provider"], "unknown"),
+			"model":           stringOrDefault(inv["model_name"], "unknown"),
+			"agentKey":        stringOrDefault(inv["feature_key"], "polo-ai"),
+			"promptSha256":    pHash,
+			"responseSha256":  rHash,
+			"scrubbedSnippet": firstNonEmptyString(inv, "prompt_preview_scrubbed"),
+			"tokensUsed":      tokensUsed,
+			"costMicros":      strconv.FormatInt(costMicros, 10),
+			"euAiActDisclosed": true,
+		})
+	}
+
+	cutoff30d := time.Now().UTC().Add(-30 * 24 * time.Hour)
+	connectors := make([]map[string]any, 0, len(rawConnectors))
+	for _, c := range rawConnectors {
+		idStr := firstNonEmptyString(c, "legacy_uuid")
+		if idStr == "" {
+			idStr = strconv.Itoa(intFromAny(c["id"]))
+		}
+		ck := firstNonEmptyString(c, "connector_key")
+		passed, _ := c["passed"].(bool)
+		testedAtStr := firstNonEmptyString(c, "tested_at")
+		within30 := false
+		if passed && testedAtStr != "" {
+			for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
+				if ts, perr := time.Parse(layout, testedAtStr); perr == nil {
+					within30 = ts.UTC().After(cutoff30d)
+					break
+				}
+			}
+		}
+		statusStr := "warning"
+		if passed && within30 {
+			statusStr = "connected"
+		} else if !passed {
+			statusStr = "disconnected"
+		}
+		connectors = append(connectors, map[string]any{
+			"id":                idStr,
+			"name":              ck,
+			"category":          "AI & RAG",
+			"status":            statusStr,
+			"lastPassingTestAt": testedAtStr,
+			"within30Days":      within30,
+		})
+	}
 
 	toolNames := make([]string, 0, len(serum.MCPToolScopes))
 	for name := range serum.MCPToolScopes {
@@ -405,16 +520,18 @@ func (g *Gateway) handleSerumControlPlane(w http.ResponseWriter, r *http.Request
 		} else if strings.HasPrefix(name, "kam_") {
 			group = "KAM Suite"
 		}
+		scope := serum.MCPToolScopes[name]
 		mcpTools = append(mcpTools, map[string]any{
 			"name":         name,
-			"scope":        serum.MCPToolScopes[name],
+			"scope":        scope,
 			"group":        group,
+			"description":  fmt.Sprintf("SERUM-governed MCP tool (%s scope)", scope),
 			"serumEnabled": true,
 		})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"activeEnvironment": g.Config.SerumEnvironment,
+		"activeEnvironment": activeEnv,
 		"surfaces":          serum.AllSurfaces,
 		"versions":          versions,
 		"invocations":       invocations,
@@ -1052,28 +1169,78 @@ func (g *Gateway) handlePublicBooking(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			page := pages[0]
-			var slots any = []any{}
+			slots := []map[string]any{}
 			if availStr, ok := page["availability_json"].(string); ok && availStr != "" {
 				var parsed map[string]any
 				if json.Unmarshal([]byte(availStr), &parsed) == nil {
-					if s, exists := parsed["slots"]; exists {
-						slots = s
+					if rawSlots, ok := parsed["slots"].([]any); ok {
+						todayLabel := time.Now().UTC().Add(24 * time.Hour).Format("Mon, 02 Jan")
+						baseDate := time.Now().UTC().Add(24 * time.Hour).Format("2006-01-02")
+						for idx, rawSlot := range rawSlots {
+							switch sv := rawSlot.(type) {
+							case map[string]any:
+								sid := firstNonEmptyString(sv, "id")
+								if sid == "" {
+									sid = fmt.Sprintf("slot-%d", idx+1)
+								}
+								slots = append(slots, map[string]any{
+									"id":        sid,
+									"dateLabel": stringOrDefault(sv["dateLabel"], todayLabel),
+									"timeLabel": stringOrDefault(sv["timeLabel"], stringOrDefault(sv["time"], "10:00 UTC")),
+									"isoStart":  stringOrDefault(sv["isoStart"], baseDate+"T10:00:00Z"),
+								})
+							case string:
+								trimmed := strings.TrimSpace(sv)
+								if trimmed != "" {
+									slots = append(slots, map[string]any{
+										"id":        fmt.Sprintf("slot-%d", idx+1),
+										"dateLabel": todayLabel,
+										"timeLabel": trimmed,
+										"isoStart":  baseDate + "T" + trimmed + ":00Z",
+									})
+								}
+							}
+						}
 					}
 				}
 			}
+			_, orgName := m2oIDAndName(page["company_id"])
+			if orgName == "" {
+				orgName = "Polo PreSales"
+			}
+			_, hostName := m2oIDAndName(page["owner_id"])
+			if hostName == "" {
+				hostName = "Pre-Sales Solutions Team"
+			}
+			durMin := intFromAny(page["duration_minutes"])
+			if durMin <= 0 {
+				durMin = 30
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
-				"id":              page["id"],
-				"legacyUuid":      page["legacy_uuid"],
-				"slug":            slug,
-				"meetingTitle":    page["name"],
-				"durationMinutes": page["duration_minutes"],
-				"timezone":        page["timezone"],
-				"description":     page["description"],
-				"availableSlots":  slots,
+				"id":               page["id"],
+				"legacyUuid":       page["legacy_uuid"],
+				"slug":             slug,
+				"hostName":         hostName,
+				"hostTitle":        "Solutions Architect",
+				"organizationName": orgName,
+				"meetingTitle":     stringOrDefault(page["name"], slug),
+				"durationMinutes":  durMin,
+				"timezone":         stringOrDefault(page["timezone"], "UTC"),
+				"description":      page["description"],
+				"availableSlots":   slots,
 			})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"slug": slug, "availableSlots": []string{}})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"slug":             slug,
+			"hostName":         "Pre-Sales Team",
+			"hostTitle":        "Solutions Architect",
+			"organizationName": "Polo PreSales",
+			"meetingTitle":     slug,
+			"durationMinutes":  30,
+			"timezone":         "UTC",
+			"availableSlots":   []any{},
+		})
 		return
 	}
 
@@ -1222,22 +1389,76 @@ func (g *Gateway) handlePublicSign(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			reqRow := rows[0]
-			if st, _ := reqRow["status"].(string); st == "draft" {
+			rawSt, _ := reqRow["status"].(string)
+			if rawSt == "draft" {
 				writeError(w, http.StatusConflict, "invalid_envelope_state", "Draft signature envelope is not ready for public viewing")
 				return
 			}
+			uiStatus := "pending"
+			switch rawSt {
+			case "signed":
+				uiStatus = "signed"
+			case "expired", "voided", "declined":
+				uiStatus = "expired"
+			}
+			_, orgName := m2oIDAndName(reqRow["company_id"])
+			if orgName == "" {
+				orgName = "Polo PreSales"
+			}
+			expiresAt := firstNonEmptyString(reqRow, "expires_at")
+			if expiresAt == "" {
+				expiresAt = time.Now().UTC().Add(14 * 24 * time.Hour).Format(time.RFC3339)
+			}
+			signerName := ""
+			signerEmailMasked := "verified-recipient"
+			reqID := intFromAny(reqRow["id"])
+			compID := intFromAny(reqRow["company_id"])
+			if reqID > 0 {
+				if signers, serr := g.Odoo.SearchRead(r.Context(), compID, "polo.signature.signer", []any{
+					[]any{"request_id", "=", reqID},
+				}, odoo.SearchOptions{Fields: []string{"name", "email"}, Limit: 1}); serr == nil && len(signers) > 0 {
+					signerName = firstNonEmptyString(signers[0], "name")
+					if em := firstNonEmptyString(signers[0], "email"); em != "" {
+						signerEmailMasked = maskEmailAddress(em)
+					}
+				}
+			}
+			ref := firstNonEmptyString(reqRow, "legacy_uuid")
+			if ref == "" {
+				ref = fmt.Sprintf("SIG-%d", reqID)
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
-				"token":         token,
-				"id":            reqRow["id"],
-				"reference":     reqRow["legacy_uuid"],
-				"documentTitle": reqRow["name"],
-				"status":        reqRow["status"],
-				"expiresAt":     reqRow["expires_at"],
-				"provider":      reqRow["provider"],
+				"token":              token,
+				"id":                 reqRow["id"],
+				"reference":          ref,
+				"documentTitle":      stringOrDefault(reqRow["name"], "Signature Agreement"),
+				"senderOrganization": orgName,
+				"signerName":         signerName,
+				"signerEmailMasked":  signerEmailMasked,
+				"status":             uiStatus,
+				"rawStatus":          rawSt,
+				"expiresAt":          expiresAt,
+				"sha256Preview":      tokenHash[:16],
+				"clausesSummary": []string{
+					"Electronic execution governed by eIDAS / ESIGN standards",
+					"Immutable IP, user-agent, and UTC cryptographic audit trail",
+				},
+				"provider": reqRow["provider"],
 			})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"token": token, "status": "pending_signature"})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"token":              token,
+			"reference":          "SIG-PENDING",
+			"documentTitle":      "Signature Agreement",
+			"senderOrganization": "Polo PreSales",
+			"signerName":         "",
+			"signerEmailMasked":  "verified-recipient",
+			"expiresAt":          time.Now().UTC().Add(14 * 24 * time.Hour).Format(time.RFC3339),
+			"status":             "pending",
+			"sha256Preview":      tokenHash[:16],
+			"clausesSummary":     []string{},
+		})
 		return
 	}
 
@@ -1250,8 +1471,10 @@ func (g *Gateway) handlePublicSign(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	if strings.TrimSpace(body.SignerEmail) == "" {
-		writeError(w, http.StatusBadRequest, "validation_error", "signerEmail is required")
+	signerEmail := strings.TrimSpace(body.SignerEmail)
+	typedName := strings.TrimSpace(body.TypedName)
+	if signerEmail == "" && (typedName == "" || !body.ConsentAccepted) {
+		writeError(w, http.StatusBadRequest, "validation_error", "signerEmail or (typedName + consentAccepted) is required")
 		return
 	}
 	signedAt := time.Now().UTC()
@@ -1283,14 +1506,24 @@ func (g *Gateway) handlePublicSign(w http.ResponseWriter, r *http.Request) {
 		if companyID <= 0 {
 			companyID = 1
 		}
+		if signerEmail == "" {
+			if signers, serr := g.Odoo.SearchRead(r.Context(), companyID, "polo.signature.signer", []any{
+				[]any{"request_id", "=", requestID},
+			}, odoo.SearchOptions{Fields: []string{"email"}, Limit: 1}); serr == nil && len(signers) > 0 {
+				signerEmail = firstNonEmptyString(signers[0], "email")
+			}
+			if signerEmail == "" {
+				signerEmail = "signer@ceremony.local"
+			}
+		}
 		payloadBytes, _ := json.Marshal(map[string]any{
-			"typed_name":       strings.TrimSpace(body.TypedName),
+			"typed_name":       typedName,
 			"consent_accepted": body.ConsentAccepted,
 		})
 		if _, err := g.Odoo.Create(r.Context(), companyID, "polo.signature.event", map[string]any{
 			"request_id":   requestID,
 			"event_type":   "signed",
-			"signer_email": strings.TrimSpace(body.SignerEmail),
+			"signer_email": signerEmail,
 			"ip_address":   ip,
 			"user_agent":   r.UserAgent(),
 			"payload_json": string(payloadBytes),
@@ -1314,6 +1547,14 @@ func (g *Gateway) handlePublicSign(w http.ResponseWriter, r *http.Request) {
 		"status":    "signed",
 		"signedAt":  signedAt.Format(time.RFC3339),
 	})
+}
+
+func maskEmailAddress(email string) string {
+	parts := strings.SplitN(strings.TrimSpace(email), "@", 2)
+	if len(parts) != 2 || len(parts[0]) == 0 {
+		return "verified-recipient"
+	}
+	return parts[0][:1] + "***@" + parts[1]
 }
 
 func (g *Gateway) handlePublicNPS(w http.ResponseWriter, r *http.Request) {

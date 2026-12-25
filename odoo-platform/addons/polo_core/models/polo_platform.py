@@ -262,3 +262,132 @@ class PoloEntityTag(models.Model):
             'Tag is already applied to this entity.',
         ),
     ]
+
+
+class PoloYjsDocument(models.Model):
+    _name = 'polo.yjs.document'
+    _table = 'polo_yjs_documents'
+    _description = 'Polo Durable Yjs CRDT Document Snapshot'
+    _inherit = ['polo.legacy.uuid.mixin']
+    _order = 'updated_at desc, id desc'
+
+    doc_id = fields.Char(
+        string='Document ID',
+        required=True,
+        index=True,
+    )
+    state_b64 = fields.Text(
+        string='Compacted Yjs State (Base64)',
+    )
+    state_vector_b64 = fields.Text(
+        string='Yjs State Vector (Base64)',
+    )
+    updated_by_id = fields.Many2one(
+        'res.users',
+        string='Updated By',
+        ondelete='set null',
+        index=True,
+    )
+    updated_at = fields.Datetime(
+        string='Updated At (UTC)',
+        default=fields.Datetime.now,
+        index=True,
+    )
+
+    _sql_constraints = [
+        (
+            'polo_yjs_doc_company_doc_uniq',
+            'UNIQUE (company_id, doc_id)',
+            'Yjs document ID must be unique per company.',
+        ),
+    ]
+
+    def serialize_snapshot(self):
+        self.ensure_one()
+        return {
+            'id': self.id,
+            'legacy_uuid': self.legacy_uuid,
+            'company_id': self.company_id.id,
+            'doc_id': self.doc_id,
+            'state_b64': self.state_b64 or '',
+            'state_vector_b64': self.state_vector_b64 or '',
+            'updated_by_id': self.updated_by_id.id if self.updated_by_id else None,
+            'updated_at': self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+    @api.model
+    def _assert_tenant_access(self, cid, require_write=False):
+        from odoo.exceptions import AccessError
+        if self.env.su:
+            return
+        allowed = set(self.env.user.company_ids.ids)
+        if self.env.user.company_id:
+            allowed.add(self.env.user.company_id.id)
+        if cid not in allowed:
+            raise AccessError('Cross-tenant Yjs snapshot access is strictly prohibited.')
+        if require_write:
+            self.check_access('write')
+
+    @api.model
+    def get_snapshot(self, company_id, doc_id):
+        from odoo.exceptions import ValidationError
+        from .mixins import set_rls_company
+
+        cid = company_id.id if hasattr(company_id, 'id') else int(company_id or 0)
+        clean_doc = (doc_id or '').strip()
+        if cid <= 0 or not clean_doc:
+            raise ValidationError('company_id and doc_id are required.')
+        self._assert_tenant_access(cid, require_write=False)
+        set_rls_company(self.env, cid)
+        return self.sudo().search([
+            ('company_id', '=', cid),
+            ('doc_id', '=', clean_doc),
+        ], limit=1)
+
+    @api.model
+    def upsert_snapshot(self, company_id, doc_id, state_b64, updated_by_id=None, state_vector_b64=None):
+        from odoo.exceptions import ValidationError
+        from .mixins import set_rls_company
+
+        cid = company_id.id if hasattr(company_id, 'id') else int(company_id or 0)
+        clean_doc = (doc_id or '').strip()
+        if cid <= 0:
+            raise ValidationError('Valid company_id is required.')
+        if not clean_doc:
+            raise ValidationError('doc_id is required.')
+        if state_b64 is None:
+            raise ValidationError('state_b64 is required.')
+
+        self._assert_tenant_access(cid, require_write=True)
+        set_rls_company(self.env, cid)
+        uid = False
+        if updated_by_id and self.env.su:
+            uid = updated_by_id.id if hasattr(updated_by_id, 'id') else int(updated_by_id)
+        elif self.env.uid:
+            uid = self.env.uid
+
+        now = fields.Datetime.now()
+        self.env.cr.execute(
+            'SELECT id FROM polo_yjs_documents WHERE company_id = %s AND doc_id = %s FOR UPDATE',
+            (cid, clean_doc),
+        )
+        row = self.env.cr.fetchone()
+        vals = {
+            'state_b64': str(state_b64),
+            'updated_by_id': uid or False,
+            'updated_at': now,
+        }
+        if state_vector_b64 is not None:
+            vals['state_vector_b64'] = str(state_vector_b64)
+
+        if row:
+            rec = self.sudo().browse(row[0])
+            rec.write(vals)
+            return rec
+
+        vals.update({
+            'company_id': cid,
+            'doc_id': clean_doc,
+        })
+        return self.sudo().create(vals)
+

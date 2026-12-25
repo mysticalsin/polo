@@ -29,10 +29,32 @@ const (
 )
 
 var (
-	ErrSSRFBlocked       = errors.New("SSRF blocked: destination resolves to private, loopback, link-local, or metadata IP")
-	ErrInvalidWebhookURL = errors.New("invalid outbound webhook URL")
-	ErrSubscriptionOff   = errors.New("webhook subscription is disabled")
+	ErrSSRFBlocked         = errors.New("SSRF blocked: destination resolves to private, loopback, link-local, or metadata IP")
+	ErrAirgapEgressBlocked = errors.New("air-gap egress blocked: public internet hosts are forbidden in onprem_airgapped mode")
+	ErrInvalidWebhookURL   = errors.New("invalid outbound webhook URL")
+	ErrSubscriptionOff     = errors.New("webhook subscription is disabled")
 )
+
+var nonEuBlockedLLMHosts = map[string]bool{
+	"api.moonshot.cn": true,
+	"api.deepseek.com": true,
+}
+
+var publicCloudBlockedInAirgap = []string{
+	"open.er-api.com",
+	"api.openai.com",
+	"api.anthropic.com",
+	"api.cohere.com",
+	"api.cohere.ai",
+	"api.deepgram.com",
+	"api.tavily.com",
+	"dust.tt",
+	"eu.dust.tt",
+	"api.clerk.com",
+	"clerk.accounts.dev",
+	"account.docusign.com",
+	"account-d.docusign.com",
+}
 
 var blockedCIDRs []*net.IPNet
 
@@ -66,6 +88,18 @@ func init() {
 	}
 }
 
+// IsMetadataIP returns true strictly for link-local / cloud IMDS (169.254.0.0/16, fe80::/10),
+// which is forbidden in EVERY deployment mode (both SaaS and air-gapped on-prem).
+func IsMetadataIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
 // IsBlockedIP returns true if ip is loopback, RFC1918, link-local, cloud metadata,
 // CGNAT, IPv6 ULA, unspecified, multicast, or an IPv4-mapped IPv6 address targeting any of those.
 func IsBlockedIP(ip net.IP) bool {
@@ -86,7 +120,87 @@ func IsBlockedIP(ip net.IP) bool {
 	return false
 }
 
-// ValidateWebhookURL statically checks scheme, credentials, host, and literal IP blocks.
+func ipInCIDRs(ip net.IP, cidrs []string) bool {
+	if ip == nil {
+		return false
+	}
+	for _, raw := range cidrs {
+		_, netBlock, err := net.ParseCIDR(strings.TrimSpace(raw))
+		if err == nil && netBlock.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func hostInAllowlist(host string, allowedHosts []string) bool {
+	lh := strings.ToLower(strings.TrimSpace(host))
+	for _, a := range allowedHosts {
+		la := strings.ToLower(strings.TrimSpace(a))
+		if la == "" {
+			continue
+		}
+		if lh == la || (strings.HasPrefix(la, ".") && strings.HasSuffix(lh, la)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateOutboundURL enforces deployment-mode-aware egress governance:
+//   - onprem_airgapped: HARD BLOCKS all public routable IPs & public cloud endpoints,
+//     permitting ONLY loopback/private CIDRs or explicitly allowlisted internal corporate hosts.
+//   - saas_pooled / saas_silo: HARD BLOCKS RFC1918/loopback/IMDS SSRF targets and non-EU LLM endpoints.
+func ValidateOutboundURL(rawURL, deploymentMode string, allowedCIDRs, allowedHosts []string, allowNonEuLLM, allowHTTP bool) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidWebhookURL, rawURL)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && !(allowHTTP && scheme == "http") {
+		return nil, fmt.Errorf("%w: HTTPS is strictly required (got %q)", ErrInvalidWebhookURL, u.Scheme)
+	}
+	if u.User != nil {
+		return nil, fmt.Errorf("%w: embedded userinfo is forbidden", ErrInvalidWebhookURL)
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return nil, fmt.Errorf("%w: empty hostname", ErrInvalidWebhookURL)
+	}
+
+	// Cloud IMDS is ALWAYS blocked across all deployment modes.
+	if host == "metadata.google.internal" || host == "169.254.169.254" {
+		return nil, fmt.Errorf("%w: metadata host %q", ErrSSRFBlocked, host)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(deploymentMode), "onprem_airgapped") {
+		for _, cloudHost := range publicCloudBlockedInAirgap {
+			if host == cloudHost || strings.HasSuffix(host, "."+cloudHost) {
+				return nil, fmt.Errorf("%w: cloud host %q", ErrAirgapEgressBlocked, host)
+			}
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if IsMetadataIP(ip) {
+				return nil, fmt.Errorf("%w: %s", ErrSSRFBlocked, ip.String())
+			}
+			if !ip.IsLoopback() && !ipInCIDRs(ip, allowedCIDRs) {
+				return nil, fmt.Errorf("%w: public or unallowlisted IP %s", ErrAirgapEgressBlocked, ip.String())
+			}
+			return u, nil
+		}
+		if host == "localhost" || host == "127.0.0.1" || hostInAllowlist(host, allowedHosts) {
+			return u, nil
+		}
+		return nil, fmt.Errorf("%w: host %q is not in POLO_AIRGAP_ALLOWED_HOSTS", ErrAirgapEgressBlocked, host)
+	}
+
+	if !allowNonEuLLM && nonEuBlockedLLMHosts[host] {
+		return nil, fmt.Errorf("%w: non-EU host %q blocked by default (set POLO_ALLOW_NON_EU_LLM=true to permit)", ErrSSRFBlocked, host)
+	}
+	return ValidateWebhookURL(rawURL, allowHTTP)
+}
+
+// ValidateWebhookURL statically checks scheme, credentials, host, and literal IP blocks (SaaS SSRF mode).
 func ValidateWebhookURL(rawURL string, allowHTTP bool) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" {
@@ -150,12 +264,16 @@ type DeliveryResult struct {
 // Dispatcher executes SSRF-pinned, HMAC-signed outbound webhook fan-outs with exponential backoff
 // retries (up to 5) and automatic subscription deactivation after 10 consecutive failures.
 type Dispatcher struct {
-	client          *http.Client
-	metrics         *metrics.Registry
-	maxRetries      int
-	baseBackoff     time.Duration
-	autoDisableAt   int
-	allowHTTPInTest bool
+	client             *http.Client
+	metrics            *metrics.Registry
+	maxRetries         int
+	baseBackoff        time.Duration
+	autoDisableAt      int
+	allowHTTPInTest    bool
+	deploymentMode     string
+	airgapAllowedCIDRs []string
+	airgapAllowedHosts []string
+	allowNonEuLLM      bool
 
 	mu   sync.Mutex
 	subs map[string]*Subscription
@@ -163,16 +281,20 @@ type Dispatcher struct {
 
 // DispatcherOptions configures the outbound webhook dispatcher.
 type DispatcherOptions struct {
-	Metrics           *metrics.Registry
-	MaxRetries        int
-	BaseBackoff       time.Duration
-	AutoDisableAt     int
-	Timeout           time.Duration
+	Metrics            *metrics.Registry
+	MaxRetries         int
+	BaseBackoff        time.Duration
+	AutoDisableAt      int
+	Timeout            time.Duration
 	AllowPrivateInTest bool // MUST stay false in production; only set in isolated loopback benchmark/delivery tests
+	DeploymentMode     string
+	AirgapAllowedCIDRs []string
+	AirgapAllowedHosts []string
+	AllowNonEuLLM      bool
 }
 
-// NewDispatcher constructs an SSRF-pinned outbound webhook dispatcher whose net.Dialer.Control
-// validates the resolved socket IP at TCP connect time (eliminating DNS-rebinding TOCTOU!).
+// NewDispatcher constructs an SSRF-pinned & mode-aware outbound webhook dispatcher whose
+// net.Dialer.Control validates the resolved socket IP at TCP connect time (eliminating DNS-rebinding TOCTOU!).
 func NewDispatcher(opts DispatcherOptions) *Dispatcher {
 	maxRetries := opts.MaxRetries
 	if maxRetries <= 0 {
@@ -190,6 +312,28 @@ func NewDispatcher(opts DispatcherOptions) *Dispatcher {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
+	isAirgapped := strings.EqualFold(strings.TrimSpace(opts.DeploymentMode), "onprem_airgapped")
+	allowedCIDRs := append([]string(nil), opts.AirgapAllowedCIDRs...)
+	allowedHosts := append([]string(nil), opts.AirgapAllowedHosts...)
+
+	ipDisallowed := func(ip net.IP) error {
+		if ip == nil {
+			return fmt.Errorf("%w: unparseable IP", ErrSSRFBlocked)
+		}
+		if IsMetadataIP(ip) {
+			return fmt.Errorf("%w: cloud metadata IP %s", ErrSSRFBlocked, ip.String())
+		}
+		if isAirgapped {
+			if !ip.IsLoopback() && !ipInCIDRs(ip, allowedCIDRs) {
+				return fmt.Errorf("%w: public or unallowlisted IP %s", ErrAirgapEgressBlocked, ip.String())
+			}
+			return nil
+		}
+		if IsBlockedIP(ip) {
+			return fmt.Errorf("%w: connect-time blocked IP %s", ErrSSRFBlocked, ip.String())
+		}
+		return nil
+	}
 
 	dialer := &net.Dialer{
 		Timeout:   5 * time.Second,
@@ -201,11 +345,7 @@ func NewDispatcher(opts DispatcherOptions) *Dispatcher {
 			if err != nil {
 				return fmt.Errorf("%w: malformed dial address %q", ErrSSRFBlocked, address)
 			}
-			ip := net.ParseIP(host)
-			if IsBlockedIP(ip) {
-				return fmt.Errorf("%w: connect-time blocked IP %s", ErrSSRFBlocked, host)
-			}
-			return nil
+			return ipDisallowed(net.ParseIP(host))
 		}
 	}
 
@@ -225,8 +365,8 @@ func NewDispatcher(opts DispatcherOptions) *Dispatcher {
 				}
 				var pinnedIP net.IP
 				for _, ipAddr := range ips {
-					if IsBlockedIP(ipAddr.IP) {
-						return nil, fmt.Errorf("%w: DNS resolved %q to blocked IP %s", ErrSSRFBlocked, host, ipAddr.IP.String())
+					if err := ipDisallowed(ipAddr.IP); err != nil {
+						return nil, err
 					}
 					if pinnedIP == nil {
 						pinnedIP = ipAddr.IP
@@ -251,13 +391,17 @@ func NewDispatcher(opts DispatcherOptions) *Dispatcher {
 	}
 
 	return &Dispatcher{
-		client:          httpClient,
-		metrics:         opts.Metrics,
-		maxRetries:      maxRetries,
-		baseBackoff:     baseBackoff,
-		autoDisableAt:   autoDisableAt,
-		allowHTTPInTest: opts.AllowPrivateInTest,
-		subs:            make(map[string]*Subscription),
+		client:             httpClient,
+		metrics:            opts.Metrics,
+		maxRetries:         maxRetries,
+		baseBackoff:        baseBackoff,
+		autoDisableAt:      autoDisableAt,
+		allowHTTPInTest:    opts.AllowPrivateInTest,
+		deploymentMode:     opts.DeploymentMode,
+		airgapAllowedCIDRs: allowedCIDRs,
+		airgapAllowedHosts: allowedHosts,
+		allowNonEuLLM:      opts.AllowNonEuLLM,
+		subs:               make(map[string]*Subscription),
 	}
 }
 
@@ -280,7 +424,7 @@ func (d *Dispatcher) GetSubscription(id string) (Subscription, bool) {
 	return *s, true
 }
 
-// Dispatch signs the frozen payload once, validates SSRF at both URL and TCP connect time,
+// Dispatch signs the frozen payload once, validates SSRF & air-gap egress at both URL and TCP connect time,
 // retries with exponential backoff up to maxRetries, and auto-disables after 10 consecutive failures.
 func (d *Dispatcher) Dispatch(ctx context.Context, sub *Subscription, eventType string, rawBody []byte) DeliveryResult {
 	deliveryID := uuid.NewString()
@@ -306,8 +450,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, sub *Subscription, eventType 
 	d.mu.Unlock()
 
 	if !d.allowHTTPInTest {
-		if _, err := ValidateWebhookURL(sub.TargetURL, false); err != nil {
-			res.SSRFBlocked = errors.Is(err, ErrSSRFBlocked)
+		if _, err := ValidateOutboundURL(sub.TargetURL, d.deploymentMode, d.airgapAllowedCIDRs, d.airgapAllowedHosts, d.allowNonEuLLM, false); err != nil {
+			res.SSRFBlocked = errors.Is(err, ErrSSRFBlocked) || errors.Is(err, ErrAirgapEgressBlocked)
 			res.Error = err
 			if res.SSRFBlocked && d.metrics != nil {
 				d.metrics.IncWebhookOutSSRFBlock()
@@ -342,12 +486,15 @@ func (d *Dispatcher) Dispatch(ctx context.Context, sub *Subscription, eventType 
 		resp, err := d.client.Do(req)
 		if err != nil {
 			lastErr = err
-			if errors.Is(err, ErrSSRFBlocked) || strings.Contains(err.Error(), ErrSSRFBlocked.Error()) {
+			if errors.Is(err, ErrSSRFBlocked) ||
+				errors.Is(err, ErrAirgapEgressBlocked) ||
+				strings.Contains(err.Error(), ErrSSRFBlocked.Error()) ||
+				strings.Contains(err.Error(), ErrAirgapEgressBlocked.Error()) {
 				res.SSRFBlocked = true
 				if d.metrics != nil {
 					d.metrics.IncWebhookOutSSRFBlock()
 				}
-				break // never retry SSRF-blocked destinations
+				break // never retry SSRF- or air-gap-blocked destinations
 			}
 		} else {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))

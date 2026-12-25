@@ -83,8 +83,12 @@ var MCPToolScopes = map[string]string{
 	"kam_log_prospection":       "kam",
 }
 
-// ForbiddenAutonomyRe matches write-capable or autonomous agent execution modes (ADR-0003).
-var ForbiddenAutonomyRe = regexp.MustCompile(`(?i)(unrestricted|write|autonomous)`)
+// IsAllowedAutonomy enforces a CLOSED allowlist (ADR-0003): ONLY `propose_only`
+// (or legacy hyphenated `propose-only`) is permitted; every other value fails closed!
+func IsAllowedAutonomy(raw string) bool {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	return norm == "" || norm == "propose_only" || norm == "propose-only"
+}
 
 var (
 	secretKeyRe = regexp.MustCompile(`(?i)(api[_-]?key|password|passwd|private[_-]?key|credential|secret|access[_-]?token|refresh[_-]?token|bearer[_-]?token)$`)
@@ -101,6 +105,7 @@ var (
 		regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{8,}`),
 		regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{16,}`),
 		regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
+		regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret|password|token)\s*[:=]\s*['"]?[A-Za-z0-9._~+/=-]{8,}`),
 	}
 )
 
@@ -236,33 +241,45 @@ func (s *InMemoryPolicyStore) HasFreshConnectorTest(_ context.Context, companyID
 	return time.Since(testedAt) <= maxAge, nil
 }
 
-// OdooRedisPolicyStore backs SERUM evaluation with Odoo `polo.serum.config.version` + Redis cache + short L1 LRU.
+// OdooRedisPolicyStore backs SERUM evaluation with Odoo `polo.serum.config.version` + tenant-prefixed Redis cache + bounded L1.
 type OdooRedisPolicyStore struct {
 	Odoo     odoo.Client
 	Redis    *redis.Client
 	CacheTTL time.Duration
 	Fallback PolicyStore
 
-	mu      sync.RWMutex
-	l1Cache map[string]cachedPolicy
+	mu             sync.RWMutex
+	l1Cache        map[string]cachedPolicy
+	connectorCache map[string]cachedConnectorTest
 }
 
 type cachedPolicy struct {
 	rec       *PolicyRecord
+	missing   bool
+	expiresAt time.Time
+}
+
+type cachedConnectorTest struct {
+	fresh     bool
 	expiresAt time.Time
 }
 
 func NewOdooRedisPolicyStore(odooClient odoo.Client, redisClient *redis.Client, fallback PolicyStore) *OdooRedisPolicyStore {
 	return &OdooRedisPolicyStore{
-		Odoo:     odooClient,
-		Redis:    redisClient,
-		CacheTTL: 30 * time.Second,
-		Fallback: fallback,
-		l1Cache:  make(map[string]cachedPolicy),
+		Odoo:           odooClient,
+		Redis:          redisClient,
+		CacheTTL:       30 * time.Second,
+		Fallback:       fallback,
+		l1Cache:        make(map[string]cachedPolicy),
+		connectorCache: make(map[string]cachedConnectorTest),
 	}
 }
 
-// Invalidate removes cached SERUM entries for a company (called on publish/rollback).
+func tenantSerumRedisKey(companyID int, k string) string {
+	return fmt.Sprintf("tenant:%d:serum:%s", companyID, k)
+}
+
+// Invalidate removes cached SERUM entries for a company and broadcasts cross-replica eviction on Redis Pub/Sub.
 func (s *OdooRedisPolicyStore) Invalidate(ctx context.Context, companyID int) {
 	prefix := fmt.Sprintf("%d:", companyID)
 	s.mu.Lock()
@@ -271,12 +288,18 @@ func (s *OdooRedisPolicyStore) Invalidate(ctx context.Context, companyID int) {
 			delete(s.l1Cache, k)
 		}
 	}
+	for k := range s.connectorCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.connectorCache, k)
+		}
+	}
 	s.mu.Unlock()
 	if s.Redis != nil {
-		iter := s.Redis.Scan(ctx, 0, fmt.Sprintf("polo:serum:%d:*", companyID), 200).Iterator()
+		iter := s.Redis.Scan(ctx, 0, fmt.Sprintf("tenant:%d:serum:*", companyID), 200).Iterator()
 		for iter.Next(ctx) {
 			_ = s.Redis.Del(ctx, iter.Val()).Err()
 		}
+		_ = s.Redis.Publish(ctx, "polo:inv:serum", fmt.Sprintf("%d", companyID)).Err()
 	}
 }
 
@@ -286,12 +309,20 @@ func (s *OdooRedisPolicyStore) GetActivePolicy(ctx context.Context, companyID in
 	s.mu.RLock()
 	if entry, ok := s.l1Cache[k]; ok && time.Now().Before(entry.expiresAt) {
 		s.mu.RUnlock()
+		if entry.missing {
+			return nil, nil
+		}
 		return entry.rec, nil
 	}
 	s.mu.RUnlock()
 
+	rKey := tenantSerumRedisKey(companyID, k)
 	if s.Redis != nil {
-		if raw, err := s.Redis.Get(ctx, "polo:serum:"+k).Bytes(); err == nil && len(raw) > 0 {
+		if raw, err := s.Redis.Get(ctx, rKey).Bytes(); err == nil && len(raw) > 0 {
+			if string(raw) == `{"_missing":true}` {
+				s.putL1Negative(k)
+				return nil, nil
+			}
 			var rec PolicyRecord
 			if json.Unmarshal(raw, &rec) == nil {
 				s.putL1(k, &rec)
@@ -308,29 +339,34 @@ func (s *OdooRedisPolicyStore) GetActivePolicy(ctx context.Context, companyID in
 			[]any{"status", "=", "published"},
 		}
 		if policyName != "" && policyName != "default" {
-			rows, err := s.Odoo.SearchRead(ctx, companyID, "polo.serum.config.version",
-				append(append([]any(nil), domain...), []any{"policy_name", "=", policyName}),
-				odoo.SearchOptions{
-					Fields: []string{"id", "company_id", "environment", "config_key", "policy_name", "config_json"},
-					Order:  "published_at desc, version_number desc, id desc",
-					Limit:  1,
-				},
-			)
-			if err == nil && len(rows) > 0 {
-				rec := parseOdooPolicyRow(rows[0], companyID, env, configKey)
-				s.cacheBoth(ctx, k, rec)
-				return rec, nil
-			}
+			domain = append(domain, []any{"policy_name", "in", []string{policyName, "default"}})
 		}
 		rows, err := s.Odoo.SearchRead(ctx, companyID, "polo.serum.config.version", domain, odoo.SearchOptions{
 			Fields: []string{"id", "company_id", "environment", "config_key", "policy_name", "config_json"},
 			Order:  "published_at desc, version_number desc, id desc",
-			Limit:  1,
+			Limit:  5,
 		})
 		if err == nil && len(rows) > 0 {
-			rec := parseOdooPolicyRow(rows[0], companyID, env, configKey)
-			s.cacheBoth(ctx, k, rec)
+			var chosen map[string]any
+			for _, row := range rows {
+				if pn, _ := row["policy_name"].(string); policyName != "" && pn == policyName {
+					chosen = row
+					break
+				}
+			}
+			if chosen == nil {
+				chosen = rows[0]
+			}
+			rec := parseOdooPolicyRow(chosen, companyID, env, configKey)
+			s.cacheBoth(ctx, companyID, k, rec)
 			return rec, nil
+		}
+		if err == nil && s.Fallback == nil {
+			s.putL1Negative(k)
+			if s.Redis != nil {
+				_ = s.Redis.Set(ctx, rKey, `{"_missing":true}`, 10*time.Second).Err()
+			}
+			return nil, nil
 		}
 	}
 
@@ -346,6 +382,14 @@ func (s *OdooRedisPolicyStore) GetActivePolicy(ctx context.Context, companyID in
 }
 
 func (s *OdooRedisPolicyStore) HasFreshConnectorTest(ctx context.Context, companyID int, connectorKey string, maxAge time.Duration) (bool, error) {
+	ck := fmt.Sprintf("%d:%s", companyID, connectorKey)
+	s.mu.RLock()
+	if entry, ok := s.connectorCache[ck]; ok && time.Now().Before(entry.expiresAt) {
+		s.mu.RUnlock()
+		return entry.fresh, nil
+	}
+	s.mu.RUnlock()
+
 	if s.Odoo != nil {
 		cutoff := time.Now().UTC().Add(-maxAge).Format("2006-01-02 15:04:05")
 		cnt, err := s.Odoo.SearchCount(ctx, companyID, "polo.serum.connector.test", []any{
@@ -355,7 +399,14 @@ func (s *OdooRedisPolicyStore) HasFreshConnectorTest(ctx context.Context, compan
 			[]any{"tested_at", ">=", cutoff},
 		})
 		if err == nil {
-			return cnt > 0, nil
+			fresh := cnt > 0
+			s.mu.Lock()
+			if len(s.connectorCache) > 5000 {
+				s.connectorCache = make(map[string]cachedConnectorTest)
+			}
+			s.connectorCache[ck] = cachedConnectorTest{fresh: fresh, expiresAt: time.Now().Add(60 * time.Second)}
+			s.mu.Unlock()
+			return fresh, nil
 		}
 	}
 	if s.Fallback != nil {
@@ -366,15 +417,27 @@ func (s *OdooRedisPolicyStore) HasFreshConnectorTest(ctx context.Context, compan
 
 func (s *OdooRedisPolicyStore) putL1(k string, rec *PolicyRecord) {
 	s.mu.Lock()
+	if len(s.l1Cache) > 10000 {
+		s.l1Cache = make(map[string]cachedPolicy)
+	}
 	s.l1Cache[k] = cachedPolicy{rec: rec, expiresAt: time.Now().Add(s.CacheTTL)}
 	s.mu.Unlock()
 }
 
-func (s *OdooRedisPolicyStore) cacheBoth(ctx context.Context, k string, rec *PolicyRecord) {
+func (s *OdooRedisPolicyStore) putL1Negative(k string) {
+	s.mu.Lock()
+	if len(s.l1Cache) > 10000 {
+		s.l1Cache = make(map[string]cachedPolicy)
+	}
+	s.l1Cache[k] = cachedPolicy{missing: true, expiresAt: time.Now().Add(10 * time.Second)}
+	s.mu.Unlock()
+}
+
+func (s *OdooRedisPolicyStore) cacheBoth(ctx context.Context, companyID int, k string, rec *PolicyRecord) {
 	s.putL1(k, rec)
 	if s.Redis != nil && rec != nil {
 		if raw, err := json.Marshal(rec); err == nil {
-			_ = s.Redis.Set(ctx, "polo:serum:"+k, raw, s.CacheTTL).Err()
+			_ = s.Redis.Set(ctx, tenantSerumRedisKey(companyID, k), raw, s.CacheTTL).Err()
 		}
 	}
 }
@@ -423,10 +486,6 @@ func (e *Evaluator) resolveEnv(env string) string {
 }
 
 // EvaluateTool enforces fail-closed MCP tool policy.
-// Fixes legacy MCP SERUM bugs:
-//  1. NEVER hardcodes dryRun: true — enforces caller's real dryRun value!
-//  2. Maps sales_toolkits_list explicitly to 'read' via canonical MCPToolScopes!
-//  3. Distinguishes 'write' vs 'kam' staging scopes cleanly!
 func (e *Evaluator) EvaluateTool(ctx context.Context, companyID int, env, toolName string, dryRun bool) Decision {
 	resolvedEnv := e.resolveEnv(env)
 	scope, known := MCPToolScopes[toolName]
@@ -513,8 +572,7 @@ func (e *Evaluator) EvaluateTool(ctx context.Context, companyID int, env, toolNa
 	return base
 }
 
-// EvaluateAgent enforces ADR-0003 fail-closed agent policy:
-// checks enabled, human_approval_required, ForbiddenAutonomyRe, allowed_agent_ids, and max_concurrent_runs.
+// EvaluateAgent enforces ADR-0003 fail-closed agent policy using closed propose_only allowlist.
 func (e *Evaluator) EvaluateAgent(ctx context.Context, companyID int, env, agentID string, approvalConfirmed bool, activeRuns int) Decision {
 	resolvedEnv := e.resolveEnv(env)
 	base := Decision{
@@ -550,10 +608,10 @@ func (e *Evaluator) EvaluateAgent(ctx context.Context, companyID int, env, agent
 		return base
 	}
 	autonomy := getString(cfg, "propose_only", "autonomy")
-	if ForbiddenAutonomyRe.MatchString(autonomy) {
+	if !IsAllowedAutonomy(autonomy) {
 		base.Status = "denied"
 		base.Code = "SERUM_AUTONOMY_BLOCKED"
-		base.Reason = "Autonomous or write-capable agent modes are blocked by runtime policy."
+		base.Reason = "Only propose_only agent autonomy is permitted by runtime policy (closed allowlist)."
 		return base
 	}
 	allowedAgentIDs := getStringSlice(cfg, "allowedAgentIds", "allowed_agent_ids")

@@ -2,7 +2,7 @@
 import uuid
 
 from odoo import api, fields, models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import AccessError, ValidationError
 
 # Canonical 53 active permissions (27 :read, 26 :write — audit-log is read-only).
 # Excludes the 6 retired Quote-to-Cash keys (invoices:*, products:*, sales-orders:*).
@@ -143,6 +143,16 @@ class PoloRbacPermission(models.Model):
                 rec.resource = rec.key or False
                 rec.action = False
 
+    def write(self, vals):
+        if not self.env.su and not self.env.user.has_group('polo_core.group_polo_platform_superadmin'):
+            raise AccessError('Global RBAC permission definitions are read-only for tenant administrators.')
+        return super().write(vals)
+
+    def unlink(self):
+        if not self.env.su and not self.env.user.has_group('polo_core.group_polo_platform_superadmin'):
+            raise AccessError('Global RBAC permission definitions cannot be deleted by tenant administrators.')
+        return super().unlink()
+
 
 class PoloRbacRole(models.Model):
     _name = 'polo.rbac.role'
@@ -239,6 +249,24 @@ class PoloRbacRole(models.Model):
                     raise ValidationError(
                         "Security invariant: 'Read-Only' role must never grant ':write' permissions."
                     )
+
+    def _assert_platform_superadmin_for_system(self):
+        if self.env.su or self.env.user.has_group('polo_core.group_polo_platform_superadmin'):
+            return
+        for rec in self:
+            if rec.is_system or not rec.company_id:
+                raise AccessError(
+                    'Global system RBAC roles are read-only for tenant administrators; '
+                    'clone a tenant-scoped custom role instead.'
+                )
+
+    def write(self, vals):
+        self._assert_platform_superadmin_for_system()
+        return super().write(vals)
+
+    def unlink(self):
+        self._assert_platform_superadmin_for_system()
+        return super().unlink()
 
     @api.model
     def resolve_role_by_name(self, role_name, company=None):

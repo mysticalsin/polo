@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -74,29 +75,79 @@ from app.rfp_pipeline import (
 )
 from app.security import (
     S2S_MAX_CLOCK_SKEW_SECONDS,
+    AirgapEgressViolationError,
+    DailyCostCapExceededError,
     NdaTierDViolationError,
     PiiGateUnavailableError,
     SerumAgentPolicy,
     SerumPolicyClient,
     SerumPolicyDeniedError,
     SsrfViolationError,
+    TenantPinningError,
+    TierCSovereigntyError,
     verify_s2s_bearer,
     verify_s2s_signature,
 )
 
 
-# ─── S2S Authentication ASGI Middleware (protects ALL /v1/* routes) ─────────
+# ─── S2S Authentication & Tenant-Pinning ASGI Middleware (protects ALL /v1/*) ─
+
+
+def _check_body_security_invariants(header_company_id: str | None, raw_body: bytes) -> tuple[int, dict[str, Any]] | None:
+    """Enforce X-Polo-Company-Id == body.org_id pinning and reject untrusted SSRF/cap overrides."""
+    if not raw_body:
+        return None
+    try:
+        parsed = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+
+    # 1. Tenant pinning: X-Polo-Company-Id MUST match JSON body org_id when both are present
+    body_org = parsed.get("org_id")
+    if header_company_id and body_org is not None:
+        body_org_str = str(body_org).strip()
+        if body_org_str and body_org_str != header_company_id:
+            return (
+                403,
+                {
+                    "error": "tenant_header_body_mismatch",
+                    "header_company_id": header_company_id,
+                    "body_org_id": body_org_str,
+                    "detail": "X-Polo-Company-Id header does not match request body org_id.",
+                },
+            )
+
+    # 2. Block client-supplied credentials.base_url SSRF override
+    creds = parsed.get("credentials")
+    if isinstance(creds, dict) and creds.get("base_url"):
+        return (
+            403,
+            {
+                "error": "untrusted_credentials_base_url",
+                "detail": "Client-supplied credentials.base_url is forbidden; provider endpoints are server-pinned.",
+            },
+        )
+
+    # 3. Block client-supplied daily_cost_cap_micros override
+    if "daily_cost_cap_micros" in parsed and parsed["daily_cost_cap_micros"] is not None:
+        return (
+            403,
+            {
+                "error": "untrusted_cost_cap_override",
+                "detail": "Client-supplied daily_cost_cap_micros override is forbidden; spend caps are server-governed.",
+            },
+        )
+
+    return None
 
 
 class S2SAuthMiddleware:
-    """Fail-closed S2S authentication middleware protecting all /v1/* endpoints.
+    """Fail-closed S2S authentication & tenant-pinning middleware protecting all /v1/* endpoints.
 
     Leaves liveness/readiness probes (/livez, /health, /healthz) and /metrics
     (which enforces METRICS_BEARER_TOKEN separately) open.
-    Accepts EITHER:
-      - Canonical S2S HMAC (`X-Polo-S2S-Timestamp` within +/-300s +
-        `X-Polo-S2S-Signature: sha256=<hex>` over `<ts>.<METHOD>.<path>.<raw_body>`)
-      - Constant-time `Authorization: Bearer <s2s_secret>`
     """
 
     def __init__(self, app: ASGIApp, settings: Settings) -> None:
@@ -120,6 +171,7 @@ class S2SAuthMiddleware:
         authorization = header_map.get(b"authorization", b"").decode("latin-1").strip() or None
         ts_header = header_map.get(b"x-polo-s2s-timestamp", b"").decode("latin-1").strip() or None
         sig_header = header_map.get(b"x-polo-s2s-signature", b"").decode("latin-1").strip() or None
+        company_header = header_map.get(b"x-polo-company-id", b"").decode("latin-1").strip() or None
 
         async def _send_unauthorized(detail: str) -> None:
             resp = JSONResponse(
@@ -142,9 +194,58 @@ class S2SAuthMiddleware:
             )
             return
 
+        async def _read_body_bounded() -> bytes | None:
+            max_body = max(self.settings.max_document_bytes * 2, 64 * 1024 * 1024)
+            chunks: list[bytes] = []
+            total_bytes = 0
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    return None
+                if message["type"] == "http.request":
+                    chunk = message.get("body", b"")
+                    if chunk:
+                        total_bytes += len(chunk)
+                        if total_bytes > max_body:
+                            resp = JSONResponse(
+                                status_code=413,
+                                content={
+                                    "error": "payload_too_large",
+                                    "detail": "Request body exceeds maximum allowed size.",
+                                },
+                            )
+                            await resp(scope, receive, send)
+                            return None
+                        chunks.append(chunk)
+                    if not message.get("more_body", False):
+                        break
+            return b"".join(chunks)
+
+        async def _forward_with_body_checks(raw_body: bytes) -> None:
+            violation = _check_body_security_invariants(company_header, raw_body)
+            if violation is not None:
+                status_code, content = violation
+                resp = JSONResponse(status_code=status_code, content=content)
+                await resp(scope, receive, send)
+                return
+
+            body_sent = False
+
+            async def replay_receive() -> Message:
+                nonlocal body_sent
+                if not body_sent:
+                    body_sent = True
+                    return {"type": "http.request", "body": raw_body, "more_body": False}
+                return await receive()
+
+            await self.app(scope, replay_receive, send)
+
         # 1. Constant-time Authorization: Bearer <s2s_secret>
         if verify_s2s_bearer(secret, authorization):
-            await self.app(scope, receive, send)
+            raw_body = await _read_body_bounded()
+            if raw_body is None:
+                return
+            await _forward_with_body_checks(raw_body)
             return
 
         # 2. Canonical S2S HMAC over "<ts>.<METHOD>.<path>.<raw_body>"
@@ -161,48 +262,17 @@ class S2SAuthMiddleware:
                 await _send_unauthorized("S2S request timestamp outside allowed +/-300s window.")
                 return
 
-            max_body = max(self.settings.max_document_bytes * 2, 64 * 1024 * 1024)
-            chunks: list[bytes] = []
-            total_bytes = 0
-            while True:
-                message = await receive()
-                if message["type"] == "http.disconnect":
-                    return
-                if message["type"] == "http.request":
-                    chunk = message.get("body", b"")
-                    if chunk:
-                        total_bytes += len(chunk)
-                        if total_bytes > max_body:
-                            resp = JSONResponse(
-                                status_code=413,
-                                content={
-                                    "error": "payload_too_large",
-                                    "detail": "Request body exceeds maximum allowed size.",
-                                },
-                            )
-                            await resp(scope, receive, send)
-                            return
-                        chunks.append(chunk)
-                    if not message.get("more_body", False):
-                        break
+            raw_body = await _read_body_bounded()
+            if raw_body is None:
+                return
 
-            raw_body = b"".join(chunks)
             method = str(scope.get("method", "GET")).upper()
             ok, err = verify_s2s_signature(secret, ts_header, sig_header, method, path, raw_body)
             if not ok:
                 await _send_unauthorized(err or "Invalid S2S HMAC signature.")
                 return
 
-            body_sent = False
-
-            async def replay_receive() -> Message:
-                nonlocal body_sent
-                if not body_sent:
-                    body_sent = True
-                    return {"type": "http.request", "body": raw_body, "more_body": False}
-                return await receive()
-
-            await self.app(scope, replay_receive, send)
+            await _forward_with_body_checks(raw_body)
             return
 
         await _send_unauthorized("Invalid S2S Authorization Bearer token.")
@@ -303,7 +373,6 @@ class MemoryRecallRequest(BaseModel):
 class MemoryReflectRequest(BaseModel):
     org_id: str
     query: str
-    serum_policy: SerumAgentPolicy | dict[str, Any] | None = None
     approval_confirmed: bool = False
     serum_environment: str | None = None
     agent_id: str = MEMORY_REFLECT_AGENT_ID
@@ -361,7 +430,10 @@ def build_services(
 ) -> ServiceContainer:
     cfg = settings or get_settings()
     metrics = MetricsRegistry()
-    serum_client = SerumPolicyClient(default_environment=cfg.serum_config_environment)
+    serum_client = SerumPolicyClient(
+        default_environment=cfg.serum_config_environment,
+        max_entries=cfg.serum_policy_cache_max_entries,
+    )
     memory_client = HindsightMemoryClient(
         settings=cfg,
         http_client=http_client,
@@ -523,6 +595,39 @@ def create_app(
             },
         )
 
+    @app.exception_handler(TierCSovereigntyError)
+    async def _handle_tier_c(_req: Request, exc: TierCSovereigntyError) -> JSONResponse:
+        services.metrics.inc("polo_ai_tier_c_blocks_total")
+        return JSONResponse(
+            status_code=403,
+            content={"error": "tier_c_sovereignty_violation", "detail": str(exc)},
+        )
+
+    @app.exception_handler(AirgapEgressViolationError)
+    async def _handle_airgap(_req: Request, exc: AirgapEgressViolationError) -> JSONResponse:
+        services.metrics.inc("polo_ai_airgap_blocks_total")
+        return JSONResponse(
+            status_code=403,
+            content={"error": "airgap_egress_blocked", "detail": str(exc)},
+        )
+
+    @app.exception_handler(TenantPinningError)
+    async def _handle_tenant_pin(_req: Request, exc: TenantPinningError) -> JSONResponse:
+        services.metrics.inc("polo_ai_tenant_pin_blocks_total")
+        return JSONResponse(
+            status_code=403,
+            content={"error": "tenant_header_body_mismatch", "detail": str(exc)},
+        )
+
+    @app.exception_handler(DailyCostCapExceededError)
+    async def _handle_cost_cap(_req: Request, exc: DailyCostCapExceededError) -> JSONResponse:
+        services.metrics.inc("polo_ai_cost_cap_blocks_total")
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": "3600"},
+            content={"error": "daily_cost_cap_exceeded", "detail": str(exc)},
+        )
+
     @app.exception_handler(ValueError)
     async def _handle_value_error(_req: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse(
@@ -548,6 +653,7 @@ def create_app(
             "service": cfg.service_name,
             "version": cfg.service_version,
             "environment": cfg.environment,
+            "deployment_mode": cfg.deployment_mode.value,
             "serum_environment": cfg.serum_config_environment,
             "polo_engine_url": cfg.polo_engine_url,
             "hindsight_enabled": cfg.hindsight_enabled,
@@ -663,9 +769,14 @@ def create_app(
         stream: bool = Query(default=False),
     ) -> RfpOrchestrationState | StreamingResponse:
         services.metrics.inc("polo_ai_requests_total", labels={"endpoint": "rfp_status"})
+        header_org = (request.headers.get("X-Polo-Company-Id") or "").strip()
+        if not header_org:
+            raise TenantPinningError("<missing>", "<required>")
         state = services.rfp_engine.get_run(orchestration_id)
         if state is None:
             raise LookupError(f"RFP orchestration '{orchestration_id}' not found.")
+        if state.org_id and header_org != state.org_id:
+            raise TenantPinningError(header_org, state.org_id)
 
         accept = request.headers.get("accept", "")
         if stream or "text/event-stream" in accept.lower():
@@ -809,7 +920,6 @@ def create_app(
         return await services.memory_client.reflect(
             org_id=body.org_id,
             query=body.query,
-            serum_policy=body.serum_policy,
             approval_confirmed=body.approval_confirmed,
             serum_environment=body.serum_environment,
             agent_id=body.agent_id,
@@ -841,10 +951,14 @@ def create_app(
     async def memory_get_mental_model(
         org_id: str,
         model_id: str,
+        request: Request,
         nda_tier: str = Query(default="standard"),
         ai_opt_out: bool = Query(default=False),
     ) -> dict[str, Any]:
         services.metrics.inc("polo_ai_requests_total", labels={"endpoint": "memory_get_mental_model"})
+        header_org = (request.headers.get("X-Polo-Company-Id") or "").strip()
+        if header_org and header_org != org_id:
+            raise TenantPinningError(header_org, org_id)
         return await services.memory_client.get_mental_model(
             org_id=org_id,
             model_id=model_id,

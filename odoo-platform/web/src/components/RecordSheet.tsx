@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ExternalLink, X } from 'lucide-react';
 
 export interface RecordSheetProps {
@@ -11,9 +11,12 @@ export interface RecordSheetProps {
   children: React.ReactNode;
 }
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 /**
- * Accessible slide-over <Sheet> drawer synchronized with URL search params by callers.
- * Uses logical inline positioning (`end-0`) so RTL Arabic flips cleanly to the left edge.
+ * Accessible slide-over drawer (`250ms var(--ease-drawer)` enter, `200ms` exit),
+ * with RTL support, Tab focus trap, and trigger focus restoration.
  */
 export const RecordSheet: React.FC<RecordSheetProps> = ({
   open,
@@ -24,19 +27,59 @@ export const RecordSheet: React.FC<RecordSheetProps> = ({
   badge,
   children,
 }) => {
+  const [rendered, setRendered] = useState(open);
+  const [visible, setVisible] = useState(open);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (open) {
+      previousFocusRef.current = document.activeElement as HTMLElement | null;
+      setRendered(true);
+      const raf = window.requestAnimationFrame(() => {
+        setVisible(true);
+        closeBtnRef.current?.focus();
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    setVisible(false);
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+      previousFocusRef.current?.focus?.();
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  useEffect(() => {
+    if (!rendered) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         onClose();
+        return;
+      }
+      if (event.key === 'Tab' && panelRef.current) {
+        const focusable = Array.from(
+          panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [rendered, onClose]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   return (
     <div
@@ -46,13 +89,18 @@ export const RecordSheet: React.FC<RecordSheetProps> = ({
       aria-label={title}
     >
       <div
-        className="fixed inset-0"
-        style={{ backgroundColor: 'var(--surface-overlay)' }}
+        className="polo-drawer-backdrop fixed inset-0"
+        style={{
+          backgroundColor: 'var(--surface-overlay)',
+          opacity: visible ? 1 : 0,
+        }}
         onClick={onClose}
         aria-hidden="true"
       />
       <aside
-        className="relative z-10 w-full max-w-2xl h-full flex flex-col border-s overflow-hidden"
+        ref={panelRef}
+        data-state={visible ? 'open' : 'closed'}
+        className="polo-drawer-panel relative z-10 w-full max-w-2xl h-full flex flex-col border-s overflow-hidden"
         style={{
           backgroundColor: 'var(--surface-card)',
           borderColor: 'var(--border-default)',
@@ -89,6 +137,7 @@ export const RecordSheet: React.FC<RecordSheetProps> = ({
               </a>
             )}
             <button
+              ref={closeBtnRef}
               type="button"
               onClick={onClose}
               aria-label="Close drawer"

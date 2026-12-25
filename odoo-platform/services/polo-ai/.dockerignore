@@ -1,0 +1,13 @@
+# Exclude local virtualenvs, test suites, caches, and secrets from Docker build context
+.venv/
+venv/
+__pycache__/
+**/__pycache__/
+tests/
+.pytest_cache/
+*.pyc
+*.pyo
+*.pyd
+.git/
+*.md
+.env*

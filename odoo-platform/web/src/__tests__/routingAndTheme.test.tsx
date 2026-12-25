@@ -2,21 +2,29 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../App';
+import { ToastProvider } from '../components/Toaster';
 import { ApiError, apiRequest } from '../lib/api';
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../lib/i18n';
-import { PREVIEW_BOOKING, PREVIEW_DASHBOARD, PREVIEW_SIGNATURE } from '../lib/previewData';
+import {
+  PREVIEW_BOOKING,
+  PREVIEW_DASHBOARD,
+  PREVIEW_SIGNATURE,
+  PREVIEW_SYSTEM_POSTURE,
+} from '../lib/previewData';
 import { THEME_STORAGE_KEY, ThemeProvider } from '../lib/theme';
 
 function renderAppAt(initialPath: string) {
   return render(
     <ThemeProvider initialTheme="light">
       <I18nProvider initialLocale="en">
-        <MemoryRouter
-          initialEntries={[initialPath]}
-          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-        >
-          <AppRoutes />
-        </MemoryRouter>
+        <ToastProvider>
+          <MemoryRouter
+            initialEntries={[initialPath]}
+            future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+          >
+            <AppRoutes />
+          </MemoryRouter>
+        </ToastProvider>
       </I18nProvider>
     </ThemeProvider>,
   );
@@ -81,19 +89,25 @@ describe('Shell-less public routing, theme persistence, RTL locale switching & f
   it('switches light/dark theme and Arabic RTL locale cleanly inside AppShell', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify(PREVIEW_DASHBOARD), {
+      vi.fn().mockImplementation(async (url: string) => {
+        if (String(url).includes('/system/posture')) {
+          return new Response(JSON.stringify(PREVIEW_SYSTEM_POSTURE), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify(PREVIEW_DASHBOARD), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
-        }),
-      ),
+        });
+      }),
     );
 
     renderAppAt('/');
 
     expect(screen.getByTestId('polo-app-shell')).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByText(/Weighted Pipeline \(Exact Micros\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/^Weighted Pipeline$/i)).toBeInTheDocument();
     });
 
     // Toggle light -> dark theme

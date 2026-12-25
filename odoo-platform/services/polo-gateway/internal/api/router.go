@@ -97,6 +97,7 @@ func (g *Gateway) Handler() http.Handler {
 	// ===== Ops, Probes, Metrics & OpenAPI (Unversioned — NEVER rewritten!) =====
 	r.Get("/livez", g.handleLivez)
 	r.Get("/readyz", g.handleReadyz)
+	r.Get("/healthz", g.handleReadyz)
 	r.Get("/health", g.handleHealth)
 	r.Get("/metrics", g.handleMetrics)
 	r.Get("/api/openapi.json", g.handleOpenAPIJSON)
@@ -165,6 +166,14 @@ func (g *Gateway) Handler() http.Handler {
 		v1.Group(func(authed chi.Router) {
 			authed.Use(g.Auth.RequireAuth)
 			authed.Use(g.apiRateLimitMiddleware)
+			authed.Use(g.idempotencyMiddleware)
+
+			// Bank-Grade System Posture & 4-Eyes Maker-Checker Approval Queue
+			authed.Get("/system/posture", g.handleSystemPosture)
+			authed.Get("/approvals", g.handleListApprovals)
+			authed.With(auth.RequireHumanActor).Post("/approvals", g.handleCreateApproval)
+			authed.With(auth.RequireHumanActor).Post("/approvals/{id}/approve", g.handleDecideApproval("approve"))
+			authed.With(auth.RequireHumanActor).Post("/approvals/{id}/reject", g.handleDecideApproval("reject"))
 
 			// Realtime Presence & Distributed Locks REST helpers
 			authed.Get("/presence", func(w http.ResponseWriter, r *http.Request) {
@@ -313,6 +322,7 @@ func (g *Gateway) Handler() http.Handler {
 
 			// Audit Logs (Read-Only role NEVER has audit-log:read!)
 			authed.With(auth.RequirePermission("audit-log:read")).Get("/audit-logs", g.handleAuditLogs)
+			authed.With(auth.RequirePermission("audit-log:read")).Post("/audit-logs/verify-chain", g.handleVerifyAuditChain)
 
 			// Migrations (no undecorated server.redis crash!)
 			authed.With(auth.RequirePermission("settings:write")).Get("/migrations", g.handleMigrations)
@@ -325,8 +335,8 @@ func (g *Gateway) Handler() http.Handler {
 			authed.With(auth.RequireRole("Admin"), auth.RequireHumanActor).Post("/admin/gdpr/erase", g.handleGDPRErasure)
 			authed.With(auth.RequireRole("Admin"), auth.RequireHumanActor).Post("/admin/gdpr/export", g.handleGDPRExport)
 
-			// Global Search, Workflows, Outbound Webhook Subscriptions
-			authed.Get("/search", g.handleSearch)
+			// Global Search (explicitly RBAC-gated!), Workflows, Outbound Webhook Subscriptions
+			authed.With(auth.RequirePermission("opportunities:read")).Get("/search", g.handleSearch)
 			authed.With(auth.RequirePermission("workflows:read")).Get("/workflows", g.handleWorkflows)
 			authed.With(auth.RequirePermission("workflows:write")).Post("/workflows", g.handleWorkflows)
 			authed.With(auth.RequirePermission("webhooks:read")).Get("/webhook-subscriptions", g.handleWebhookSubscriptions)

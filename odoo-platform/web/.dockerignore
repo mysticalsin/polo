@@ -1,0 +1,10 @@
+# Exclude local dev dependencies, build artifacts, tests & secrets from Docker build context
+node_modules/
+dist/
+coverage/
+src/__tests__/
+.vite/
+.git/
+*.md
+.env*
+.DS_Store

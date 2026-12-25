@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
+from decimal import Decimal, ROUND_HALF_UP
 import json
 
 from odoo import api, fields, models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import AccessError, ValidationError
+
+from odoo.addons.polo_core.models.mixins import assert_human_actor
 
 # Canonical 10-criteria Bid/No-Bid Registry (matches packages/shared/src/schemas/bid-criteria.ts 100%).
 # Total weight sums strictly to 100.
@@ -27,8 +30,12 @@ MIN_OVERRIDE_REASON_CHARS = 30
 assert sum(c[3] for c in BID_CRITERIA) == 100
 
 
+def _round_half_up_int(val):
+    return int(Decimal(str(val)).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+
+
 def compute_bid_composite(ratings):
-    """Deterministic 10-criteria weighted Bid/No-Bid calculation.
+    """Deterministic 10-criteria weighted Bid/No-Bid calculation using exact ROUND_HALF_UP.
 
     Ratings are 0..5 keyed by canonical criterion id; unrated criteria contribute 0.
     Divisor is always BID_TOTAL_WEIGHT (100).
@@ -36,25 +43,28 @@ def compute_bid_composite(ratings):
     """
     ratings = ratings or {}
     cat_map = {}
-    weighted_sum = 0.0
+    weighted_sum = Decimal('0')
 
     for cid, _label, category, weight in BID_CRITERIA:
         raw = ratings.get(cid, 0)
         try:
-            numeric = float(raw if raw is not None else 0)
-        except (ValueError, TypeError):
-            numeric = 0.0
-        rating = min(5.0, max(0.0, numeric))
-        normalized = (rating / 5.0) * weight
+            numeric = Decimal(str(raw if raw is not None else 0))
+        except Exception:
+            numeric = Decimal('0')
+        rating = min(Decimal('5'), max(Decimal('0'), numeric))
+        w_dec = Decimal(str(weight))
+        normalized = (rating / Decimal('5')) * w_dec
         weighted_sum += normalized
 
-        entry = cat_map.setdefault(category, {'sum': 0.0, 'weight': 0.0})
+        entry = cat_map.setdefault(category, {'sum': Decimal('0'), 'weight': Decimal('0')})
         entry['sum'] += normalized
-        entry['weight'] += weight
+        entry['weight'] += w_dec
 
-    total_score = int(round((weighted_sum / BID_TOTAL_WEIGHT) * 100.0))
+    total_score = _round_half_up_int((weighted_sum / Decimal('100')) * Decimal('100'))
     category_scores = {
-        cat: int(round((data['sum'] / data['weight']) * 100.0)) if data['weight'] > 0 else 0
+        cat: _round_half_up_int((data['sum'] / data['weight']) * Decimal('100'))
+        if data['weight'] > 0
+        else 0
         for cat, data in cat_map.items()
     }
 
@@ -71,7 +81,7 @@ def compute_bid_composite(ratings):
     return {
         'total_score': total_score,
         'category_scores': category_scores,
-        'weighted_sum': round(weighted_sum, 4),
+        'weighted_sum': float(weighted_sum.quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)),
         'total_weight': BID_TOTAL_WEIGHT,
         'verdict': verdict,
         'recommendation': recommendation,
@@ -267,6 +277,9 @@ class PoloBidScore(models.Model):
         prepared = []
         for raw_vals in vals_list:
             vals = dict(raw_vals)
+            approval_req_id = vals.pop('approval_request_id', None) or self.env.context.get(
+                'polo_approval_request_id'
+            )
             # Allow callers to supply criteria_json directly on create()
             if vals.get('criteria_json'):
                 try:
@@ -282,6 +295,11 @@ class PoloBidScore(models.Model):
             lead_id = vals.get('lead_id')
             company_id = vals.get('company_id') or self.env.company.id
             if lead_id and not vals.get('version'):
+                # Lock parent crm_lead row FOR UPDATE to serialize concurrent version increments!
+                self.env.cr.execute(
+                    'SELECT id FROM crm_lead WHERE id = %s FOR UPDATE',
+                    (lead_id,),
+                )
                 self.env.cr.execute(
                     """
                     SELECT COALESCE(MAX(version), 0)
@@ -293,18 +311,45 @@ class PoloBidScore(models.Model):
                 row = self.env.cr.fetchone()
                 vals['version'] = (row[0] if row else 0) + 1
 
-            if vals.get('override_verdict') and not vals.get('overridden_by_id'):
-                vals['overridden_by_id'] = self.env.user.id
+            if vals.get('override_verdict'):
+                if not self.env.su:
+                    assert_human_actor(
+                        self.env,
+                        'Manual Bid/No-Bid overrides strictly require an authenticated human actor.',
+                    )
+                    vals['overridden_by_id'] = self.env.user.id
+                elif not vals.get('overridden_by_id'):
+                    vals['overridden_by_id'] = self.env.user.id
+
+                settings = self.env['polo.org.settings'].sudo().search(
+                    [('company_id', '=', company_id)], limit=1
+                )
+                if settings and settings.require_dual_control and not self.env.su:
+                    lead_rec = self.env['crm.lead'].sudo().browse(int(lead_id)) if lead_id else None
+                    deal_micros = int(lead_rec.value_micros or 0) if lead_rec else 0
+                    threshold = int(settings.dual_control_threshold_micros or 0)
+                    if threshold == 0 or deal_micros >= threshold:
+                        if not approval_req_id:
+                            raise AccessError(
+                                '4-Eyes dual control required: manual Bid/No-Bid override above '
+                                'threshold requires an approved polo.approval.request '
+                                "(action_type='bid_score.override')."
+                            )
+                        req = self.env['polo.approval.request'].browse(int(approval_req_id)).exists()
+                        if not req:
+                            raise ValidationError('Specified 4-Eyes approval request not found.')
+                        req.consume_for_execution('bid_score.override', company_id)
 
             prepared.append(vals)
 
         records = super().create(prepared)
 
-        # Automatically record L1 MemOS trace on every new Bid/No-Bid score!
+        # Batch-record L1 MemOS traces on every new Bid/No-Bid score!
         MemosTrace = self.env['polo.memos.trace'].sudo()
+        trace_vals_list = []
         for rec in records:
             action = 'bid_score.overridden' if rec.override_verdict else 'bid_score.created'
-            MemosTrace.create({
+            trace_vals_list.append({
                 'company_id': rec.company_id.id,
                 'tier': 'l1',
                 'module': 'bid_score',
@@ -328,5 +373,7 @@ class PoloBidScore(models.Model):
                     'opp_code': rec.lead_id.opp_code,
                 }, sort_keys=True),
             })
+        if trace_vals_list:
+            MemosTrace.create(trace_vals_list)
 
         return records

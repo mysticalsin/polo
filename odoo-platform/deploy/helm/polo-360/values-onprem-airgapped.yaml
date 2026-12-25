@@ -1,0 +1,24 @@
+# Sovereign Air-Gapped On-Premises Bank Preset — Zero Public Egress, Private Registry, Local LLM/Hindsight
+global:
+  deploymentMode: onprem_airgapped
+  rlsEnabled: true
+  requireDualControl: true
+  allowNonEuLlm: false
+  imageRegistry: "registry.internal.bank.local/polo/"
+
+networkPolicy:
+  enabled: true
+  defaultDenyAll: true
+  blockPublicEgress: true
+  allowedEgressCidrs:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+
+ai:
+  ollamaBaseUrl: "http://ollama.ai-sovereign.svc.cluster.local:11434"
+  airgapAllowedHosts: "ollama.ai-sovereign.svc.cluster.local,hindsight,odoo,polo-engine,polo-ai,polo-gateway"
+
+pdb:
+  enabled: true
+  minAvailable: 1

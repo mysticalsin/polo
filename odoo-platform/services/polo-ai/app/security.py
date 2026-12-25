@@ -15,84 +15,437 @@ import json
 import re
 import socket
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, AsyncIterator, Callable, Iterable, Literal
 from urllib.parse import urljoin, urlparse, urlunparse
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from app.config import get_settings, is_valid_s2s_secret
+from app.config import DeploymentMode, Settings, get_settings, is_valid_s2s_secret
 
-# ─── 1. NDA Tier-D Fail-Closed Gate ─────────────────────────────────────────
+# ─── 1. Strict Refinement Types & 4-Tier Fail-Closed Confidentiality Lattice ─
 
-NDA_TIER_D = "tier_d_no_ai"
+_SAFE_TENANT_ID_RE = re.compile(r"\A[a-zA-Z0-9_-]{1,96}\Z")
+
+
+def validate_tenant_id(org_id: str | None) -> str:
+    """Validate canonical tenant/org identifier (blocks empty, traversal, and injection)."""
+    if not isinstance(org_id, str) or not _SAFE_TENANT_ID_RE.fullmatch(org_id):
+        raise ValueError(
+            "Invalid tenant org_id: must match ^[a-zA-Z0-9_-]{1,96}$ "
+            "(no '/', '..', whitespace, or control characters)."
+        )
+    return org_id
+
+
+class NdaTier(str, Enum):
+    """Canonical 4-tier confidentiality lattice: public < standard < strict < tier_d_no_ai."""
+
+    PUBLIC = "public"
+    STANDARD = "standard"
+    STRICT = "strict"
+    TIER_D_NO_AI = "tier_d_no_ai"
+
+
+NDA_TIER_D = NdaTier.TIER_D_NO_AI.value
+
+_NDA_TIER_RANK: dict[NdaTier, int] = {
+    NdaTier.PUBLIC: 0,
+    NdaTier.STANDARD: 1,
+    NdaTier.STRICT: 2,
+    NdaTier.TIER_D_NO_AI: 3,
+}
+
+_NDA_TIER_ALIASES: dict[str, NdaTier] = {
+    "public": NdaTier.PUBLIC,
+    "none": NdaTier.PUBLIC,
+    "a": NdaTier.PUBLIC,
+    "tier_a": NdaTier.PUBLIC,
+    "tier-a": NdaTier.PUBLIC,
+    "tier_a_public": NdaTier.PUBLIC,
+    "standard": NdaTier.STANDARD,
+    "b": NdaTier.STANDARD,
+    "tier_b": NdaTier.STANDARD,
+    "tier-b": NdaTier.STANDARD,
+    "tier_b_confidential": NdaTier.STANDARD,
+    "strict": NdaTier.STRICT,
+    "c": NdaTier.STRICT,
+    "tier_c": NdaTier.STRICT,
+    "tier-c": NdaTier.STRICT,
+    "tier_c_strict_nda": NdaTier.STRICT,
+    "d": NdaTier.TIER_D_NO_AI,
+    "tier_d": NdaTier.TIER_D_NO_AI,
+    "tier-d": NdaTier.TIER_D_NO_AI,
+    "tier_d_no_ai": NdaTier.TIER_D_NO_AI,
+    "no_ai": NdaTier.TIER_D_NO_AI,
+}
+
 ALLOWED_AI_NDA_TIERS = frozenset(
-    {
-        "none",
-        "standard",
-        "public",
-        "tier_a",
-        "tier_a_public",
-        "tier_b",
-        "tier_b_confidential",
-        "tier_c",
-        "tier_c_strict_nda",
-    }
+    alias for alias, tier in _NDA_TIER_ALIASES.items() if tier != NdaTier.TIER_D_NO_AI
 )
 
 
-class NdaTierDViolationError(PermissionError):
-    """Raised when an NDA Tier-D (or unrecognized restricted tier) document attempts AI egress."""
+def coerce_nda_tier(nda_tier: str | NdaTier | None) -> NdaTier:
+    """Fail-closed NDA tier coercion: None, empty, or unknown ALWAYS resolves to tier_d_no_ai."""
+    if isinstance(nda_tier, NdaTier):
+        return nda_tier
+    if not isinstance(nda_tier, str):
+        return NdaTier.TIER_D_NO_AI
+    normalized = nda_tier.strip().lower()
+    if not normalized:
+        return NdaTier.TIER_D_NO_AI
+    if "tier_d" in normalized or "tier-d" in normalized or "no_ai" in normalized:
+        return NdaTier.TIER_D_NO_AI
+    return _NDA_TIER_ALIASES.get(normalized, NdaTier.TIER_D_NO_AI)
 
-    def __init__(self, nda_tier: str | None, context: str = "external_ai", document_id: str | None = None) -> None:
-        self.nda_tier = nda_tier
+
+def strictest_nda_tier(
+    nda_tiers: Iterable[str | NdaTier | None],
+    *,
+    default_if_empty: NdaTier = NdaTier.TIER_D_NO_AI,
+) -> NdaTier:
+    """Return the highest-sensitivity (strictest) NdaTier across a batch of tiers."""
+    resolved = [coerce_nda_tier(t) for t in nda_tiers]
+    if not resolved:
+        return default_if_empty
+    return max(resolved, key=lambda t: _NDA_TIER_RANK[t])
+
+
+class NdaTierDViolationError(PermissionError):
+    """Raised when an NDA Tier-D (or empty/unrecognized) document attempts AI or memory egress."""
+
+    def __init__(self, nda_tier: str | NdaTier | None, context: str = "external_ai", document_id: str | None = None) -> None:
+        self.nda_tier = nda_tier.value if isinstance(nda_tier, NdaTier) else nda_tier
         self.context = context
         self.document_id = document_id
         doc_part = f" (document_id={document_id})" if document_id else ""
         super().__init__(
-            f"NDA Tier-D fail-closed block: external AI/LLM egress forbidden for nda_tier='{nda_tier}' "
+            f"NDA Tier-D fail-closed block: AI/LLM/memory egress forbidden for nda_tier='{self.nda_tier}' "
             f"during {context}{doc_part}."
         )
 
 
-def is_document_ai_safe(nda_tier: str | None) -> bool:
-    """Fail-closed check determining whether a document may be sent to external AI/LLM services.
+TierDBlockedError = NdaTierDViolationError
 
-    - `tier_d_no_ai` (and any `tier_d*` / `no_ai` label) is ALWAYS blocked.
-    - Unknown / unrecognized tiers fail closed (`False`).
-    - `None` or empty string defaults to `none` (unrestricted).
-    """
-    if nda_tier is None or nda_tier.strip() == "":
-        return True
-    normalized = nda_tier.strip().lower()
-    if normalized == NDA_TIER_D or "tier_d" in normalized or "no_ai" in normalized:
+
+class TierCSovereigntyError(PermissionError):
+    """Raised (403) when a Tier-C ('strict') document attempts non-local/public-cloud AI egress."""
+
+    def __init__(self, provider: str, context: str = "llm", detail: str = "") -> None:
+        self.provider = provider
+        self.context = context
+        extra = f" ({detail})" if detail else ""
+        super().__init__(
+            f"NDA Tier-C ('strict') sovereignty block: provider '{provider}' is not an ONPREM_LOCAL "
+            f"private model during {context}{extra}."
+        )
+
+
+class AirgapEgressViolationError(PermissionError):
+    """Raised (403) when deployment mode or EU residency policy blocks an outbound host."""
+
+    def __init__(self, url: str, reason: str, *, mode: str = "onprem_airgapped") -> None:
+        self.url = url
+        self.reason = reason
+        self.mode = mode
+        super().__init__(f"Outbound egress blocked ({mode}): {reason} [url={url}]")
+
+
+class DailyCostCapExceededError(RuntimeError):
+    """Raised (429) when a tenant exceeds its daily AI spend cap in micros."""
+
+    def __init__(self, org_id: str, spend_micros: int, cap_micros: int) -> None:
+        self.org_id = org_id
+        self.spend_micros = spend_micros
+        self.cap_micros = cap_micros
+        super().__init__(
+            f"Organization '{org_id}' exceeded daily AI spend cap ({spend_micros} >= {cap_micros} micros)."
+        )
+
+
+class TenantPinningError(PermissionError):
+    """Raised (403) when X-Polo-Company-Id header does not match payload/path org_id."""
+
+    def __init__(self, header_org_id: str, body_org_id: str) -> None:
+        self.header_org_id = header_org_id
+        self.body_org_id = body_org_id
+        super().__init__(
+            f"Tenant pinning violation: X-Polo-Company-Id '{header_org_id}' != org_id '{body_org_id}'."
+        )
+
+
+class ProviderTrustClass(str, Enum):
+    """Sovereignty trust tier for every LLM/embedding/OCR provider."""
+
+    PUBLIC_CLOUD = "public_cloud"
+    SOVEREIGN_EU = "sovereign_eu"
+    ONPREM_LOCAL = "onprem_local"
+
+
+PROVIDER_TRUST_CLASSES: dict[str, ProviderTrustClass] = {
+    "claude": ProviderTrustClass.PUBLIC_CLOUD,
+    "openai": ProviderTrustClass.PUBLIC_CLOUD,
+    "kimi": ProviderTrustClass.PUBLIC_CLOUD,
+    "nvidia_nim": ProviderTrustClass.PUBLIC_CLOUD,
+    "dust": ProviderTrustClass.PUBLIC_CLOUD,
+    "cohere": ProviderTrustClass.PUBLIC_CLOUD,
+    "deepgram": ProviderTrustClass.PUBLIC_CLOUD,
+    "omniparse": ProviderTrustClass.PUBLIC_CLOUD,
+    "tavily": ProviderTrustClass.PUBLIC_CLOUD,
+    "gemma": ProviderTrustClass.ONPREM_LOCAL,
+    "ollama": ProviderTrustClass.ONPREM_LOCAL,
+    "vllm": ProviderTrustClass.ONPREM_LOCAL,
+    "local": ProviderTrustClass.ONPREM_LOCAL,
+    "mock": ProviderTrustClass.ONPREM_LOCAL,
+}
+
+
+def get_provider_trust_class(provider: str) -> ProviderTrustClass:
+    """Return provider trust class (unknown providers fail safe as PUBLIC_CLOUD)."""
+    return PROVIDER_TRUST_CLASSES.get((provider or "").strip().lower(), ProviderTrustClass.PUBLIC_CLOUD)
+
+
+_NON_EU_BLOCKED_HOST_SUFFIXES = ("moonshot.cn",)
+# Safe because _is_forbidden_imds_or_unspecified() runs FIRST and blocks *.google.internal / *.metadata.internal!
+_INTERNAL_DNS_SUFFIXES = (".local", ".internal", ".localhost", ".svc", ".cluster.local")
+_FORBIDDEN_IMDS_HOSTS = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+    "169.254.169.254",
+    "169.254.170.2",
+    "100.100.100.200",
+    "fd00:ec2::254",
+})
+_CGNAT_IMDS_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_obfuscated_ip_host(host: str) -> bool:
+    """Detect decimal integer (2130706433), hex (0x7f000001/0xa9fea9fe), or octal IPv4 obfuscations."""
+    if not host:
         return False
-    return normalized in ALLOWED_AI_NDA_TIERS
+    if host.isdigit():
+        return True
+    if host.startswith("0x") and all(c in "0123456789abcdef" for c in host[2:]) and len(host) > 2:
+        return True
+    parts = host.split(".")
+    if len(parts) in (2, 3, 4) and all(
+        (p.isdigit() or (p.startswith("0x") and len(p) > 2 and all(c in "0123456789abcdef" for c in p[2:])))
+        for p in parts
+    ):
+        # Allow standard dotted-decimal (parsed by ipaddress); reject octal leading-zero or hex or shorthand!
+        if len(parts) != 4 or any(p.startswith("0x") or (len(p) > 1 and p.startswith("0")) for p in parts):
+            return True
+    return False
+
+
+def _is_forbidden_imds_or_unspecified(host: str) -> bool:
+    """Return True if host targets cloud IMDS (AWS/GCP/Azure/Alibaba), link-local, or unspecified 0.0.0.0/::."""
+    h = (host or "").strip().lower().rstrip(".")
+    if not h:
+        return True
+    if h in _FORBIDDEN_IMDS_HOSTS or h.endswith(".google.internal") or h.endswith(".metadata.internal"):
+        return True
+    if _is_obfuscated_ip_host(h):
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(h)
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
+            return True
+        if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_IMDS_NET:
+            return True
+    except ValueError:
+        pass
+    return False
+
+
+def is_local_or_private_host(hostname: str, allowed_hosts: Iterable[str] = ()) -> bool:
+    """Return True iff hostname is a safe loopback, private RFC1918/ULA IP, cluster DNS, or explicitly allowlisted."""
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host or _is_forbidden_imds_or_unspecified(host):
+        return False
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return True
+    for raw_allowed in allowed_hosts:
+        allowed = raw_allowed.strip().lower().rstrip(".")
+        if not allowed:
+            continue
+        if host == allowed or (allowed.startswith(".") and host.endswith(allowed)):
+            return True
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        return (
+            bool(ip_obj.is_loopback or ip_obj.is_private)
+            and not ip_obj.is_link_local
+            and not ip_obj.is_unspecified
+            and not ip_obj.is_multicast
+        )
+    except ValueError:
+        pass
+    # Single-label cluster DNS names (must start with ASCII letter; excludes decimal/hex IP obfuscation!)
+    if "." not in host and re.fullmatch(r"[a-z][a-z0-9-]{0,62}", host):
+        return True
+    if host.endswith(_INTERNAL_DNS_SUFFIXES):
+        return True
+    return False
+
+
+def validate_outbound_url(
+    url: str,
+    *,
+    settings: Settings | None = None,
+    allow_http: bool = False,
+    purpose: str = "outbound",
+) -> str:
+    """Validate outbound service URL against Cloud IMDS, EU residency, and onprem_airgapped egress locks."""
+    cfg = settings or get_settings()
+    cleaned = (url or "").strip()
+    parsed = urlparse(cleaned)
+    scheme = parsed.scheme.lower()
+    allowed_schemes = {"https", "http"} if allow_http else {"https"}
+    if scheme not in allowed_schemes:
+        raise AirgapEgressViolationError(
+            cleaned,
+            f"Forbidden URL scheme '{parsed.scheme}' for {purpose}.",
+            mode=cfg.deployment_mode.value,
+        )
+    if not parsed.hostname:
+        raise AirgapEgressViolationError(
+            cleaned,
+            f"Missing hostname for {purpose}.",
+            mode=cfg.deployment_mode.value,
+        )
+    if parsed.username or parsed.password:
+        raise AirgapEgressViolationError(
+            cleaned,
+            f"Embedded URL credentials are forbidden for {purpose}.",
+            mode=cfg.deployment_mode.value,
+        )
+
+    hostname = parsed.hostname.strip().lower().rstrip(".")
+
+    # 0. UNCONDITIONALLY block Cloud IMDS (AWS/GCP/Azure/Alibaba), 0.0.0.0/::, and obfuscated hex/decimal IPs!
+    if _is_forbidden_imds_or_unspecified(hostname):
+        raise AirgapEgressViolationError(
+            cleaned,
+            f"Forbidden IMDS/unspecified/obfuscated host '{hostname}' blocked for {purpose}.",
+            mode=cfg.deployment_mode.value,
+        )
+
+    # 1. Block non-EU LLM endpoints (e.g. Moonshot China api.moonshot.cn) unless explicitly enabled!
+    if not cfg.allow_non_eu_llm:
+        for suffix in _NON_EU_BLOCKED_HOST_SUFFIXES:
+            if hostname == suffix or hostname.endswith("." + suffix):
+                raise AirgapEgressViolationError(
+                    cleaned,
+                    f"Non-EU LLM host '{hostname}' blocked (set POLO_ALLOW_NON_EU_LLM=true to opt in).",
+                    mode="eu_residency",
+                )
+
+    # 2. In onprem_airgapped mode, HARD BLOCK all public cloud/internet hosts!
+    if cfg.deployment_mode == DeploymentMode.ONPREM_AIRGAPPED:
+        if not is_local_or_private_host(hostname, cfg.airgap_allowed_hosts):
+            raise AirgapEgressViolationError(
+                cleaned,
+                f"Public/external host '{hostname}' is strictly forbidden in onprem_airgapped mode "
+                f"(add internal host to POLO_AIRGAP_ALLOWED_HOSTS if sovereign on-prem).",
+                mode=DeploymentMode.ONPREM_AIRGAPPED.value,
+            )
+
+    return cleaned
+
+
+def is_document_ai_safe(nda_tier: str | NdaTier | None) -> bool:
+    """Fail-closed check: returns True iff coerced tier is public, standard, or strict (NOT tier_d_no_ai).
+
+    - `None`, empty string, `tier_d*`, `no_ai`, and ANY unrecognized string fail closed (`False`).
+    - `'strict'` (Odoo Tier C) returns `True` here; external cloud egress is separately blocked
+      by `is_document_external_ai_safe` / `assert_provider_allowed_for_tier`.
+    """
+    return coerce_nda_tier(nda_tier) != NdaTier.TIER_D_NO_AI
+
+
+def is_document_external_ai_safe(nda_tier: str | NdaTier | None) -> bool:
+    """Return True iff document tier permits external cloud AI/OCR (public or standard ONLY)."""
+    return coerce_nda_tier(nda_tier) in (NdaTier.PUBLIC, NdaTier.STANDARD)
 
 
 def assert_document_ai_safe(
-    nda_tier: str | None,
+    nda_tier: str | NdaTier | None,
     *,
     context: str = "external_ai",
     document_id: str | None = None,
-) -> None:
-    """Raise NdaTierDViolationError if the document's NDA tier forbids AI egress."""
-    if not is_document_ai_safe(nda_tier):
+) -> NdaTier:
+    """Raise NdaTierDViolationError if the document's NDA tier forbids AI egress; return canonical NdaTier."""
+    tier = coerce_nda_tier(nda_tier)
+    if tier == NdaTier.TIER_D_NO_AI:
         raise NdaTierDViolationError(nda_tier=nda_tier, context=context, document_id=document_id)
+    return tier
 
 
 def assert_documents_ai_safe(
-    nda_tiers: Iterable[str | None],
+    nda_tiers: Iterable[str | NdaTier | None],
     *,
     context: str = "external_ai",
-) -> None:
-    """Fail-closed check across a batch of documents: any single Tier-D blocks the batch."""
-    for idx, tier in enumerate(nda_tiers):
-        if not is_document_ai_safe(tier):
-            raise NdaTierDViolationError(nda_tier=tier, context=context, document_id=f"batch[{idx}]")
+) -> NdaTier:
+    """Fail-closed check across a batch of documents: any single Tier-D/empty/unknown blocks the batch."""
+    tier_list = list(nda_tiers)
+    if not tier_list:
+        return NdaTier.STANDARD
+    resolved: list[NdaTier] = []
+    for idx, raw_tier in enumerate(tier_list):
+        tier = coerce_nda_tier(raw_tier)
+        if tier == NdaTier.TIER_D_NO_AI:
+            raise NdaTierDViolationError(nda_tier=raw_tier, context=context, document_id=f"batch[{idx}]")
+        resolved.append(tier)
+    return max(resolved, key=lambda t: _NDA_TIER_RANK[t])
+
+
+def assert_provider_allowed_for_tier(
+    provider: str,
+    nda_tier: str | NdaTier | None,
+    *,
+    target_url: str | None = None,
+    settings: Settings | None = None,
+    context: str = "llm",
+) -> NdaTier:
+    """Enforce the 4-tier confidentiality lattice against provider trust class & target URL."""
+    cfg = settings or get_settings()
+    tier = assert_document_ai_safe(nda_tier, context=context)
+    trust = get_provider_trust_class(provider)
+
+    if tier == NdaTier.STRICT:
+        if trust != ProviderTrustClass.ONPREM_LOCAL:
+            raise TierCSovereigntyError(
+                provider,
+                context=context,
+                detail="Tier-C ('strict') documents require local/on-prem providers (gemma/ollama/vllm/local).",
+            )
+        if target_url:
+            parsed = urlparse(target_url.strip())
+            if not parsed.hostname or not is_local_or_private_host(parsed.hostname, cfg.airgap_allowed_hosts):
+                raise TierCSovereigntyError(
+                    provider,
+                    context=context,
+                    detail=f"Target host '{parsed.hostname or ''}' is not an approved local/private host.",
+                )
+
+    if target_url:
+        allow_http = trust == ProviderTrustClass.ONPREM_LOCAL or is_local_or_private_host(
+            urlparse(target_url.strip()).hostname or "", cfg.airgap_allowed_hosts
+        )
+        validate_outbound_url(target_url, settings=cfg, allow_http=allow_http, purpose=f"{context}:{provider}")
+
+    return tier
 
 
 # ─── 2. XML Prompt-Safety Envelope ──────────────────────────────────────────
@@ -221,8 +574,11 @@ _LOCAL_PII_RULES: tuple[_PiiRule, ...] = (
         tag="[REDACTED:API_KEY]",
         priority=95,
         pattern=re.compile(
-            r"(?:\bsk-[A-Za-z0-9_-]{16,}\b|\bAKIA[0-9A-Z]{16}\b|"
-            r"\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b)"
+            r"(?:\bsk-[A-Za-z0-9_-]{12,}\b|\bAKIA[0-9A-Z]{16}\b|"
+            r"\bgh[pousr]_[A-Za-z0-9]{16,}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|"
+            r"\bpolo_live_[A-Za-z0-9_-]{16,}\b|\bwhsec_[A-Za-z0-9_-]{12,}\b|"
+            r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,})",
+            re.IGNORECASE,
         ),
     ),
     _PiiRule(
@@ -235,7 +591,7 @@ _LOCAL_PII_RULES: tuple[_PiiRule, ...] = (
         kind="iban",
         tag="[REDACTED:IBAN]",
         priority=85,
-        pattern=re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"),
+        pattern=re.compile(r"\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,4})?\b"),
     ),
     _PiiRule(
         kind="credit_card",
@@ -247,7 +603,9 @@ _LOCAL_PII_RULES: tuple[_PiiRule, ...] = (
         kind="french_nir",
         tag="[REDACTED:FRENCH_NIR]",
         priority=75,
-        pattern=re.compile(r"\b[12]\d{2}(?:0[1-9]|1[0-2]|20)\d{8}(?:\d{2})?\b"),
+        pattern=re.compile(
+            r"\b[12]\s?\d{2}\s?(?:0[1-9]|1[0-2]|20)\s?(?:\d{2}|2[AB])\s?\d{3}\s?\d{3}(?:\s?\d{2})?\b"
+        ),
     ),
     _PiiRule(
         kind="phone",
@@ -262,7 +620,7 @@ _LOCAL_PII_RULES: tuple[_PiiRule, ...] = (
 
 
 def _is_plausible_iban(candidate: str) -> bool:
-    compact = candidate.replace(" ", "")
+    compact = re.sub(r"[\s-]", "", candidate)
     digits = sum(ch.isdigit() for ch in compact)
     return 15 <= len(compact) <= 34 and digits >= 6
 
@@ -549,14 +907,32 @@ async def scrub_pii_before_llm(
     )
 
 
-# ─── 4. SERUM Agent Runtime Policy Client (ADR-0003) ────────────────────────
-
-AUTONOMY_DENYLIST_RE = re.compile(r"unrestricted|write|autonomous", re.IGNORECASE)
+# ─── 4. SERUM Agent Runtime Policy Client (ADR-0003 Closed Allowlist) ───────
 
 
-def normalize_serum_autonomy(autonomy: str | None) -> str:
-    """Normalize SERUM autonomy across Odoo/Go ('propose_only') and Python ('propose-only')."""
-    return (autonomy or "").strip().lower().replace("_", "-")
+class AutonomyMode(str, Enum):
+    """Closed SERUM agent autonomy enum: ONLY propose_only is permitted."""
+
+    PROPOSE_ONLY = "propose_only"
+
+
+def normalize_serum_autonomy(autonomy: str | AutonomyMode | None) -> str:
+    """Normalize SERUM autonomy across legacy hyphen ('propose-only') and canonical ('propose_only')."""
+    if isinstance(autonomy, AutonomyMode):
+        return autonomy.value
+    if not isinstance(autonomy, str):
+        return ""
+    return autonomy.strip().lower().replace("-", "_")
+
+
+def parse_autonomy_mode(autonomy: str | AutonomyMode | None) -> AutonomyMode:
+    """Strictly parse autonomy against closed allowlist: ONLY propose_only is valid."""
+    normalized = normalize_serum_autonomy(autonomy)
+    if normalized != AutonomyMode.PROPOSE_ONLY.value:
+        raise ValueError(
+            f"Forbidden SERUM autonomy mode {autonomy!r}: only 'propose_only' is permitted."
+        )
+    return AutonomyMode.PROPOSE_ONLY
 
 
 class SerumPolicyDeniedError(PermissionError):
@@ -574,10 +950,15 @@ class SerumAgentPolicy(BaseModel):
     environment: str = "dev"
     enabled: bool = True
     human_approval_required: bool = True
-    autonomy: str = "propose-only"
+    autonomy: AutonomyMode = Field(default=AutonomyMode.PROPOSE_ONLY)
     allowed_agent_ids: list[str] = Field(default_factory=lambda: ["rfp-compliance-proposer"])
     max_concurrent_runs: int = Field(default=5)
     version: int = Field(default=1, ge=1)
+
+    @field_validator("autonomy", mode="before")
+    @classmethod
+    def _validate_closed_autonomy(cls, value: Any) -> AutonomyMode:
+        return parse_autonomy_mode(value)
 
 
 class SerumPolicyDecision(BaseModel):
@@ -593,20 +974,33 @@ class SerumPolicyDecision(BaseModel):
 
 
 class SerumPolicyClient:
-    """Fail-closed SERUM agent runtime policy evaluator with concurrency accounting."""
+    """Fail-closed SERUM agent runtime policy evaluator with bounded LRU cache & concurrency accounting."""
 
-    def __init__(self, default_environment: str = "dev") -> None:
+    def __init__(self, default_environment: str = "dev", *, max_entries: int = 1024) -> None:
         self.default_environment = default_environment
-        self._policies: dict[tuple[str, str], SerumAgentPolicy] = {}
+        self.max_entries = max(8, int(max_entries))
+        self._policies: OrderedDict[tuple[str, str], SerumAgentPolicy] = OrderedDict()
         self._active_runs: Counter[tuple[str, str]] = Counter()
 
+    def cache_size(self) -> int:
+        return len(self._policies)
+
     def publish_policy(self, policy: SerumAgentPolicy) -> None:
-        """Register or update a published SERUM policy version for (org_id, environment)."""
-        self._policies[(policy.org_id, policy.environment)] = policy
+        """Register or update a published SERUM policy version for (org_id, environment) with LRU cap."""
+        key = (policy.org_id, policy.environment)
+        if key in self._policies:
+            self._policies.move_to_end(key)
+        self._policies[key] = policy
+        while len(self._policies) > self.max_entries:
+            self._policies.popitem(last=False)
 
     def get_policy(self, org_id: str, environment: str | None = None) -> SerumAgentPolicy | None:
         env = environment or self.default_environment
-        return self._policies.get((org_id, env))
+        key = (org_id, env)
+        policy = self._policies.get(key)
+        if policy is not None:
+            self._policies.move_to_end(key)
+        return policy
 
     def active_run_count(self, org_id: str, agent_id: str) -> int:
         return self._active_runs[(org_id, agent_id)]
@@ -621,9 +1015,9 @@ class SerumPolicyClient:
         policy: SerumAgentPolicy | None = None,
         require_propose_only: bool = True,
     ) -> SerumPolicyDecision:
-        """Evaluate ADR-0003 ordered denial chain. Never fails open."""
+        """Evaluate ADR-0003 ordered denial chain with closed allowlist. Never fails open."""
         env = environment or self.default_environment
-        effective = policy if policy is not None else self._policies.get((org_id, env))
+        effective = policy if policy is not None else self.get_policy(org_id, env)
 
         # 1. No published config -> fail closed (`not_configured`).
         if effective is None:
@@ -648,7 +1042,7 @@ class SerumPolicyClient:
                 policy_version=effective.version,
             )
 
-        # 3. Human approval confirmation check (ADR-0003 :781-787).
+        # 3. Human approval confirmation check (ADR-0003).
         if not effective.human_approval_required or not approval_confirmed:
             return SerumPolicyDecision(
                 allowed=False,
@@ -660,32 +1054,23 @@ class SerumPolicyClient:
                 policy_version=effective.version,
             )
 
-        # 4. Autonomy denylist regex (ADR-0003 :789-796), normalized across '_' and '-'.
+        # 4. Closed allowlist check (ONLY 'propose_only' allowed; zero denylist regex!).
         normalized_autonomy = normalize_serum_autonomy(effective.autonomy)
-        if AUTONOMY_DENYLIST_RE.search(normalized_autonomy):
+        if normalized_autonomy != AutonomyMode.PROPOSE_ONLY.value:
             return SerumPolicyDecision(
                 allowed=False,
                 status="denied",
-                reason="Autonomous or write-capable agent modes are blocked by runtime policy.",
+                reason=(
+                    f"Agent autonomy '{effective.autonomy}' is blocked by closed runtime allowlist; "
+                    f"only '{AutonomyMode.PROPOSE_ONLY.value}' is permitted."
+                ),
                 org_id=org_id,
                 environment=env,
                 agent_id=agent_id,
                 policy_version=effective.version,
             )
 
-        # 5. Strict propose-only allowlist hardening (accepts both 'propose_only' and 'propose-only').
-        if require_propose_only and normalized_autonomy != "propose-only":
-            return SerumPolicyDecision(
-                allowed=False,
-                status="denied",
-                reason=f"Agent autonomy '{effective.autonomy}' is not allowed; must be 'propose-only'.",
-                org_id=org_id,
-                environment=env,
-                agent_id=agent_id,
-                policy_version=effective.version,
-            )
-
-        # 6. Agent allowlist check (ADR-0003 :797-803).
+        # 5. Agent allowlist check (ADR-0003).
         if agent_id not in effective.allowed_agent_ids:
             return SerumPolicyDecision(
                 allowed=False,
@@ -697,7 +1082,7 @@ class SerumPolicyClient:
                 policy_version=effective.version,
             )
 
-        # 7. Concurrency check (ADR-0003 :805-811).
+        # 6. Concurrency check (ADR-0003).
         current = self._active_runs[(org_id, agent_id)]
         if effective.max_concurrent_runs <= 0 or current >= effective.max_concurrent_runs:
             return SerumPolicyDecision(
@@ -715,7 +1100,7 @@ class SerumPolicyClient:
         return SerumPolicyDecision(
             allowed=True,
             status="allowed",
-            reason="Allowed by published SERUM propose-only runtime policy.",
+            reason="Allowed by published SERUM propose_only runtime policy.",
             org_id=org_id,
             environment=env,
             agent_id=agent_id,

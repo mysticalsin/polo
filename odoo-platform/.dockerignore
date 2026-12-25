@@ -1,0 +1,17 @@
+# Cut Docker build context bloat for root odoo-platform/ builds (e.g. deploy/odoo/Dockerfile)
+.git/
+.gitignore
+services/*/target/
+services/*/.venv/
+services/*/bench/
+web/node_modules/
+web/dist/
+web/coverage/
+migration/.venv/
+tests/
+**/__pycache__/
+**/*.pyc
+**/*.log
+.env
+.env.*
+!.env.example

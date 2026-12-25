@@ -1,16 +1,22 @@
 /* Polo PreSales — Canonical Apple-HIG Design Tokens (Light + Dark)
    Preserves exact #006b4f deep green accent, near-monochrome neutrals,
-   WCAG 2.2 AA contrast (>= 4.5:1 normal text, >= 3:1 UI/focus), 8px spatial grid,
-   and 9-step typography scale. */
+   WCAG 2.2 AA contrast (>= 5.2:1 normal text, >= 3:1 UI/focus), 8px spatial grid,
+   9-step typography scale, and emil-design-eng custom motion physics. */
 
 :root,
 [data-theme='light'] {
-  /* Brand — deep green, one accent across the whole product */
-  --brand-primary: #006b4f; /* 6.53:1 on white; white on it = 6.53:1 */
+  /* Motion physics (emil-design-eng) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* Brand — deep green fill + accessible foreground token */
+  --brand-primary: #006b4f; /* fill for white text = 6.53:1 */
   --brand-primary-hover: #005a42;
   --brand-primary-press: #004a37;
-  --brand-primary-tint: #e3f2ec; /* brand-primary on tint = 5.65:1 */
+  --brand-primary-tint: #e3f2ec; /* --brand-fg on tint = 5.65:1 */
   --brand-deep: #00402f;
+  --brand-fg: #006b4f; /* accessible foreground on white & tint */
 
   /* SERUM Glass system */
   --serum-bg: #f7f9fc;
@@ -28,7 +34,7 @@
   --surface-card: #ffffff;
   --surface-sidebar: #f7f7f7;
   --surface-sunken: #f0f0f0;
-  --surface-overlay: rgba(0, 0, 0, 0.32);
+  --surface-overlay: rgba(0, 0, 0, 0.36);
   --surface-soft: #f8f8f8;
   --surface-hover: #f2f2f2;
   --surface-raised: #ffffff;
@@ -37,11 +43,11 @@
   /* Foregrounds — verified WCAG 2.2 AA */
   --fg-primary: #171717; /* 16.9:1 on white */
   --fg-secondary: #5c5c5c; /* 7.0:1 on white */
-  --fg-tertiary: #6b6b6b; /* 5.3:1 on white */
-  --fg-muted: #6b6b6b;
+  --fg-tertiary: #666666; /* 5.74:1 on white */
+  --fg-muted: #666666;
   --fg-inverted: #ffffff;
   --fg-on-brand: #ffffff;
-  --fg-disabled: #a3a3a3;
+  --fg-disabled: #8f8f8f;
 
   /* Borders */
   --border-subtle: #efefef;
@@ -49,21 +55,21 @@
   --border-strong: #c7c7c7;
   --border-focus: #006b4f; /* 6.53:1 on white */
 
-  /* Semantic — >= 4.5:1 on both white and tint */
-  --success: #177048;
+  /* Semantic — >= 5.2:1 on both white and tint */
+  --success: #156943;
   --success-tint: #e4f4ec;
-  --warning: #8a5a00;
+  --warning: #8a5a00; /* 5.28:1 on #fbf1dc */
   --warning-tint: #fbf1dc;
-  --danger: #b82032;
+  --danger: #b82032; /* 5.56:1 on #fbe5e8 */
   --danger-tint: #fbe5e8;
-  --info: #5e47ec;
+  --info: #4b38d3; /* 5.84:1 on #ece8ff */
   --info-tint: #ece8ff;
 
   /* Tag palette */
   --tag-blue-bg: #e5ecff;
   --tag-blue-fg: #2540e0;
   --tag-jade-bg: #def2e5;
-  --tag-jade-fg: #1a7a4d;
+  --tag-jade-fg: #156943;
   --tag-amber-bg: #fbf1dc;
   --tag-amber-fg: #8a5a00;
   --tag-tomato-bg: #fbe0d6;
@@ -85,7 +91,7 @@
   --chart-7: #10b981;
 
   /* Sidebar & presence */
-  --sidebar-fg: #6b6b6b;
+  --sidebar-fg: #5c5c5c;
   --sidebar-fg-active: #171717;
   --sidebar-hover: rgba(0, 0, 0, 0.04);
   --sidebar-active: rgba(0, 107, 79, 0.1);
@@ -123,9 +129,10 @@
   --text-2xl: 1.5rem; /* 24px */
   --text-3xl: 1.875rem; /* 30px */
 
-  /* Radii */
+  /* Concentric Radii (outer 12px / 14px -> inner 6px / 8px) */
   --radius-sm: 6px;
-  --radius-md: 10px;
+  --radius-inner: 8px;
+  --radius-md: 12px;
   --radius-lg: 14px;
   --radius-full: 9999px;
 }
@@ -137,6 +144,7 @@
   --brand-primary-press: #006b4f;
   --brand-primary-tint: rgba(63, 190, 147, 0.18);
   --brand-deep: #3fbe93; /* foreground accent: 8.38:1 on near-black */
+  --brand-fg: #3fbe93; /* 6.34:1 on dark tint, 6.51:1 on sidebar-active */
 
   --serum-bg: #05070d;
   --serum-surface: rgba(14, 18, 29, 0.82);
@@ -160,11 +168,11 @@
 
   --fg-primary: #f8fafc;
   --fg-secondary: #a1a1aa;
-  --fg-tertiary: #92929d; /* 5.04:1 on dark card */
-  --fg-muted: #92929d;
+  --fg-tertiary: #9898a3; /* 5.4:1 on dark card */
+  --fg-muted: #9898a3;
   --fg-inverted: #010102;
   --fg-on-brand: #ffffff;
-  --fg-disabled: #52525b;
+  --fg-disabled: #63636e;
 
   --border-subtle: #22242a;
   --border-default: #2d3039;
@@ -173,11 +181,11 @@
 
   --success: #34d399;
   --success-tint: rgba(52, 211, 153, 0.16);
-  --warning: #fbbf24;
+  --warning: #fcd34d;
   --warning-tint: rgba(251, 191, 36, 0.16);
-  --danger: #fb7185;
+  --danger: #fda4af;
   --danger-tint: rgba(251, 113, 133, 0.16);
-  --info: #a5b0ff;
+  --info: #b4beff;
   --info-tint: rgba(129, 140, 248, 0.18);
 
   --tag-blue-bg: rgba(101, 132, 255, 0.18);
@@ -192,8 +200,8 @@
   --tag-purple-fg: #c4b5fd;
   --tag-teal-bg: rgba(45, 212, 191, 0.16);
   --tag-teal-fg: #5eead4;
-  --tag-gray-bg: rgba(113, 113, 122, 0.16);
-  --tag-gray-fg: #a1a1aa;
+  --tag-gray-bg: rgba(113, 113, 122, 0.18);
+  --tag-gray-fg: #b4b4bd;
 
   --chart-1: #3fbe93;
   --chart-2: #6584ff;

@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
+import { ToastProvider } from './components/Toaster';
 import { I18nProvider } from './lib/i18n';
 import { ThemeProvider } from './lib/theme';
 import { AccountsCockpitPage } from './pages/AccountsCockpitPage';
@@ -47,9 +48,11 @@ export const AppRoutes: React.FC = () => (
 export const App: React.FC = () => (
   <ThemeProvider>
     <I18nProvider>
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
+      <ToastProvider>
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </ToastProvider>
     </I18nProvider>
   </ThemeProvider>
 );

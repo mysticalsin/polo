@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -277,9 +278,11 @@ func (g *Gateway) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	actor, _ := auth.FromContext(r.Context())
 	var body struct {
-		Name      string   `json:"name"`
-		Scopes    []string `json:"scopes"`
-		ExpiresAt *string  `json:"expiresAt"`
+		Name              string   `json:"name"`
+		Scopes            []string `json:"scopes"`
+		ExpiresAt         *string  `json:"expiresAt"`
+		ApprovalRequestID int      `json:"approvalRequestId"`
+		ApprovalReqSnake  int      `json:"approval_request_id"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
@@ -300,8 +303,11 @@ func (g *Gateway) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var minted map[string]any
-	status, err := g.Odoo.CallS2S(r.Context(), http.MethodPost, "/polo/internal/v1/api-keys/mint", actor.CompanyID, map[string]any{
+	approvalID := body.ApprovalRequestID
+	if approvalID <= 0 {
+		approvalID = body.ApprovalReqSnake
+	}
+	s2sPayload := map[string]any{
 		"company_id":      actor.CompanyID,
 		"company_uuid":    actor.CompanyUUID,
 		"actor_user_id":   actor.OdooUID,
@@ -310,7 +316,13 @@ func (g *Gateway) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		"name":            strings.TrimSpace(body.Name),
 		"scopes":          normalizedScopes,
 		"expires_at":      body.ExpiresAt,
-	}, &minted)
+	}
+	if approvalID > 0 {
+		s2sPayload["approval_request_id"] = approvalID
+	}
+
+	var minted map[string]any
+	status, err := g.Odoo.CallS2S(r.Context(), http.MethodPost, "/polo/internal/v1/api-keys/mint", actor.CompanyID, s2sPayload, &minted)
 	if err != nil {
 		if status >= 400 && status < 600 {
 			writeError(w, status, "api_key_mint_failed", err.Error())
@@ -529,6 +541,64 @@ func (g *Gateway) handleERPStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+var erpForbiddenFieldRe = regexp.MustCompile(`(?i)(password|secret|token|hashed_key|wrapped_dek|api_key|private_key|_enc$|credential)`)
+
+// sanitizeERPDomain rejects unbalanced prefix operators (`|`, `!`) and any caller-supplied
+// `company_id` override, forcing strict tenant isolation.
+func sanitizeERPDomain(raw []any, companyID int) ([]any, error) {
+	safe := make([]any, 0, len(raw)+1)
+	safe = append(safe, []any{"company_id", "=", companyID})
+	for _, item := range raw {
+		switch v := item.(type) {
+		case string:
+			if v == "|" || v == "!" {
+				return nil, errors.New("prefix OR/NOT domain operators are forbidden in ERP search")
+			}
+			if v == "&" {
+				continue
+			}
+			return nil, fmt.Errorf("invalid domain operator %q", v)
+		case []any:
+			if len(v) != 3 {
+				return nil, errors.New("each ERP domain clause must be a 3-element [field, op, value] leaf")
+			}
+			fieldName, ok := v[0].(string)
+			if !ok || strings.TrimSpace(fieldName) == "" {
+				return nil, errors.New("ERP domain field name must be a non-empty string")
+			}
+			lf := strings.ToLower(strings.TrimSpace(fieldName))
+			if lf == "company_id" || strings.HasPrefix(lf, "company_id.") {
+				return nil, errors.New("company_id cannot be overridden in ERP search domain")
+			}
+			if erpForbiddenFieldRe.MatchString(lf) {
+				return nil, fmt.Errorf("sensitive field %q is forbidden in ERP search domain", fieldName)
+			}
+			safe = append(safe, v)
+		default:
+			return nil, errors.New("invalid ERP domain leaf")
+		}
+	}
+	return safe, nil
+}
+
+func sanitizeERPFields(fields []string) ([]string, error) {
+	if len(fields) == 0 {
+		return []string{"id", "name", "display_name"}, nil
+	}
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		clean := strings.TrimSpace(f)
+		if clean == "" {
+			continue
+		}
+		if erpForbiddenFieldRe.MatchString(clean) {
+			return nil, fmt.Errorf("sensitive field %q is forbidden in ERP search", clean)
+		}
+		out = append(out, clean)
+	}
+	return out, nil
+}
+
 func (g *Gateway) handleERPSearch(w http.ResponseWriter, r *http.Request) {
 	actor, _ := auth.FromContext(r.Context())
 	var body struct {
@@ -544,9 +614,23 @@ func (g *Gateway) handleERPSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "erp_model_not_allowed", fmt.Sprintf("Model %q is not in the ERP allowlist", body.Model))
 		return
 	}
-	rows, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, body.Model, body.Domain, odoo.SearchOptions{
-		Fields: body.Fields,
-		Limit:  body.Limit,
+	safeDomain, err := sanitizeERPDomain(body.Domain, actor.CompanyID)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "erp_domain_rejected", err.Error())
+		return
+	}
+	safeFields, err := sanitizeERPFields(body.Fields)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "erp_field_rejected", err.Error())
+		return
+	}
+	limit := body.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, body.Model, safeDomain, odoo.SearchOptions{
+		Fields: safeFields,
+		Limit:  limit,
 	})
 	if err != nil {
 		writeOdooError(w, err)
@@ -826,8 +910,17 @@ func (g *Gateway) handleEmailTrackClick(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "open_redirect_blocked", "Redirect target URL is invalid or unsafe")
 		return
 	}
-	// Block private/SSRF redirect destinations too!
-	if _, ssrfErr := webhooks.ValidateWebhookURL(targetURL, parsed.Scheme == "http" && !g.Config.IsProduction()); ssrfErr != nil {
+	// Block SSRF and air-gap disallowed redirect destinations!
+	deployMode := "saas_pooled"
+	var allowedCIDRs, allowedHosts []string
+	allowNonEu := false
+	if g.Config != nil {
+		deployMode = g.Config.DeploymentMode
+		allowedCIDRs = g.Config.AirgapAllowedCIDRs
+		allowedHosts = g.Config.AirgapAllowedHosts
+		allowNonEu = g.Config.AllowNonEuLLM
+	}
+	if _, ssrfErr := webhooks.ValidateOutboundURL(targetURL, deployMode, allowedCIDRs, allowedHosts, allowNonEu, parsed.Scheme == "http" && !g.Config.IsProduction()); ssrfErr != nil {
 		writeError(w, http.StatusBadRequest, "open_redirect_blocked", "Redirect destination blocked by security policy")
 		return
 	}
@@ -1113,10 +1206,9 @@ func (g *Gateway) handlePublicSign(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodGet {
 		if g.Odoo != nil {
+			// BANK-08: Strictly match cryptographic public_token_hash ONLY (never non-secret legacy_uuid!)
 			rows, err := g.Odoo.SearchRead(r.Context(), 0, "polo.signature.request", []any{
-				"|",
 				[]any{"public_token_hash", "=", tokenHash},
-				[]any{"legacy_uuid", "=", token},
 			}, odoo.SearchOptions{
 				Fields: []string{"id", "legacy_uuid", "name", "status", "company_id", "expires_at", "provider"},
 				Limit:  1,
@@ -1130,6 +1222,10 @@ func (g *Gateway) handlePublicSign(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			reqRow := rows[0]
+			if st, _ := reqRow["status"].(string); st == "draft" {
+				writeError(w, http.StatusConflict, "invalid_envelope_state", "Draft signature envelope is not ready for public viewing")
+				return
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"token":         token,
 				"id":            reqRow["id"],
@@ -1154,13 +1250,16 @@ func (g *Gateway) handlePublicSign(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
+	if strings.TrimSpace(body.SignerEmail) == "" {
+		writeError(w, http.StatusBadRequest, "validation_error", "signerEmail is required")
+		return
+	}
 	signedAt := time.Now().UTC()
 	var requestID int
 	if g.Odoo != nil {
+		// BANK-08: Strictly match cryptographic public_token_hash ONLY (never non-secret legacy_uuid!)
 		rows, err := g.Odoo.SearchRead(r.Context(), 0, "polo.signature.request", []any{
-			"|",
 			[]any{"public_token_hash", "=", tokenHash},
-			[]any{"legacy_uuid", "=", token},
 		}, odoo.SearchOptions{
 			Fields: []string{"id", "company_id", "status"},
 			Limit:  1,
@@ -1175,7 +1274,7 @@ func (g *Gateway) handlePublicSign(w http.ResponseWriter, r *http.Request) {
 		}
 		reqRow := rows[0]
 		st, _ := reqRow["status"].(string)
-		if st == "signed" || st == "voided" || st == "expired" {
+		if st == "draft" || st == "signed" || st == "voided" || st == "expired" || st == "declined" {
 			writeError(w, http.StatusConflict, "invalid_envelope_state", fmt.Sprintf("Envelope in status %q cannot be signed", st))
 			return
 		}
@@ -1493,6 +1592,8 @@ func (g *Gateway) handleGDPRErasure(w http.ResponseWriter, r *http.Request) {
 		MemoryDocumentIDsCamel []string `json:"memoryDocumentIds"`
 		ClearMemoryBank        bool     `json:"clear_memory_bank"`
 		ClearMemoryBankCamel   bool     `json:"clearMemoryBank"`
+		ApprovalRequestID      int      `json:"approvalRequestId"`
+		ApprovalReqSnake       int      `json:"approval_request_id"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
@@ -1501,8 +1602,11 @@ func (g *Gateway) handleGDPRErasure(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "validation_error", "email is required for GDPR Art. 17 erasure")
 		return
 	}
-	var out map[string]any
-	status, err := g.Odoo.CallS2S(r.Context(), http.MethodPost, "/polo/internal/v1/gdpr/erase", actor.CompanyID, map[string]any{
+	approvalID := body.ApprovalRequestID
+	if approvalID <= 0 {
+		approvalID = body.ApprovalReqSnake
+	}
+	s2sPayload := map[string]any{
 		"company_id":      actor.CompanyID,
 		"company_uuid":    actor.CompanyUUID,
 		"actor_user_id":   actor.OdooUID,
@@ -1510,7 +1614,12 @@ func (g *Gateway) handleGDPRErasure(w http.ResponseWriter, r *http.Request) {
 		"actor_type":      "human",
 		"email":           strings.TrimSpace(body.Email),
 		"reason":          strings.TrimSpace(body.Reason),
-	}, &out)
+	}
+	if approvalID > 0 {
+		s2sPayload["approval_request_id"] = approvalID
+	}
+	var out map[string]any
+	status, err := g.Odoo.CallS2S(r.Context(), http.MethodPost, "/polo/internal/v1/gdpr/erase", actor.CompanyID, s2sPayload, &out)
 	if err != nil {
 		if status < 400 || status >= 600 {
 			status = http.StatusBadGateway
@@ -1581,13 +1690,28 @@ func (g *Gateway) handleGDPRExport(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) handleSearch(w http.ResponseWriter, r *http.Request) {
 	actor, _ := auth.FromContext(r.Context())
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if q == "" {
+	if len(q) < 2 {
 		writeJSON(w, http.StatusOK, map[string]any{"companies": []any{}, "opportunities": []any{}, "contacts": []any{}})
 		return
 	}
-	companies, _ := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "res.partner", []any{[]any{"is_company", "=", true}, []any{"name", "ilike", q}}, odoo.SearchOptions{Fields: []string{"id", "legacy_uuid", "name"}, Limit: 10})
-	opps, _ := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "crm.lead", []any{[]any{"type", "=", "opportunity"}, []any{"name", "ilike", q}}, odoo.SearchOptions{Fields: []string{"id", "legacy_uuid", "name", "stage_key"}, Limit: 10})
-	contacts, _ := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "res.partner", []any{[]any{"is_company", "=", false}, []any{"name", "ilike", q}}, odoo.SearchOptions{Fields: []string{"id", "legacy_uuid", "name", "email"}, Limit: 10})
+	var (
+		companies, opps, contacts []map[string]any
+		wg                        sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		companies, _ = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "res.partner", []any{[]any{"is_company", "=", true}, []any{"name", "ilike", q}}, odoo.SearchOptions{Fields: []string{"id", "legacy_uuid", "name"}, Limit: 10})
+	}()
+	go func() {
+		defer wg.Done()
+		opps, _ = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "crm.lead", []any{[]any{"type", "=", "opportunity"}, []any{"name", "ilike", q}}, odoo.SearchOptions{Fields: []string{"id", "legacy_uuid", "name", "stage_key"}, Limit: 10})
+	}()
+	go func() {
+		defer wg.Done()
+		contacts, _ = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "res.partner", []any{[]any{"is_company", "=", false}, []any{"name", "ilike", q}}, odoo.SearchOptions{Fields: []string{"id", "legacy_uuid", "name", "email"}, Limit: 10})
+	}()
+	wg.Wait()
 	writeJSON(w, http.StatusOK, map[string]any{"companies": companies, "opportunities": opps, "contacts": contacts})
 }
 
@@ -1659,15 +1783,34 @@ func (g *Gateway) handleWebhookSubscriptions(w http.ResponseWriter, r *http.Requ
 	var body struct {
 		Name      string   `json:"name"`
 		TargetURL string   `json:"targetUrl"`
+		URL       string   `json:"url"`
 		Events    []string `json:"events"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	if _, err := webhooks.ValidateWebhookURL(body.TargetURL, false); err != nil {
-		writeError(w, http.StatusBadRequest, "ssrf_blocked", err.Error())
+	target := strings.TrimSpace(body.TargetURL)
+	if target == "" {
+		target = strings.TrimSpace(body.URL)
+	}
+	deployMode := "saas_pooled"
+	var allowedCIDRs, allowedHosts []string
+	allowNonEu := false
+	if g.Config != nil {
+		deployMode = g.Config.DeploymentMode
+		allowedCIDRs = g.Config.AirgapAllowedCIDRs
+		allowedHosts = g.Config.AirgapAllowedHosts
+		allowNonEu = g.Config.AllowNonEuLLM
+	}
+	if _, err := webhooks.ValidateOutboundURL(target, deployMode, allowedCIDRs, allowedHosts, allowNonEu, false); err != nil {
+		code := "ssrf_blocked"
+		if errors.Is(err, webhooks.ErrAirgapEgressBlocked) {
+			code = "airgap_egress_blocked"
+		}
+		writeError(w, http.StatusBadRequest, code, err.Error())
 		return
 	}
+	body.TargetURL = target
 	eventsJSON := "[]"
 	if len(body.Events) > 0 {
 		if b, err := json.Marshal(body.Events); err == nil {
@@ -1756,9 +1899,17 @@ func (g *Gateway) handleMemoryProxyPost(targetPath string, allowEmptyBody bool) 
 			}
 		}
 
-		// CRITICAL ANTI-IDOR: Unconditionally overwrite org_id with the verified tenant's org_id
-		// so an authenticated caller can NEVER read, retain, reflect, or bootstrap another tenant's bank.
-		delete(payload, "orgId")
+		// CRITICAL ANTI-IDOR & SERUM INTEGRITY: Unconditionally overwrite org_id with the verified
+		// tenant's org_id and strip forged client policy/credential overrides!
+		for _, forbidden := range []string{
+			"orgId", "org_id", "companyId", "company_id",
+			"serum_policy", "serumPolicy",
+			"credentials", "base_url", "baseUrl",
+			"daily_cost_cap_micros", "dailyCostCapMicros",
+			"approval_confirmed", "approvalConfirmed",
+		} {
+			delete(payload, forbidden)
+		}
 		payload["org_id"] = orgID
 
 		payloadBytes, err := json.Marshal(payload)

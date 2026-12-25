@@ -30,6 +30,16 @@ from odoo.addons.polo_core.controllers.internal_api import (
     is_valid_s2s_secret,
     sign_s2s_request,
 )
+from odoo.addons.polo_core.models.mixins import (
+    get_deployment_mode,
+    is_url_allowed_by_egress_policy,
+    set_rls_company,
+)
+from odoo.addons.polo_rfp.models.adr0004_scorer import (
+    CEILING as ADR0004_CEILING,
+    CONTRADICTED as ADR0004_CONTRADICTED,
+    score_evidence_local as adr0004_score_evidence_local,
+)
 from odoo.addons.polo_serum.models.serum_config import MCP_TOOL_SCOPES
 
 _logger = logging.getLogger(__name__)
@@ -268,11 +278,11 @@ POLO_66_FEATURE_DIRECTORY = (
         'title': 'RFP Automation, BidFacts & Proposals',
         'addon': 'polo_rfp',
         'feature_range': 'F23–F27',
-        'description': 'NDA-tiered document intake, RFP orchestration, ADR-0004 Noisy-OR BidFacts, compliance matrix, proposals, and references.',
+        'description': 'NDA-tiered document intake, RFP orchestration, Evidence-Weighted Noisy-OR BidFacts, compliance matrix, proposals, and references.',
         'features': (
             {'code': 'F23', 'name': 'Smart Document Intake & OCR Extraction', 'res_model': 'polo.bid.document', 'domain': [], 'description': 'NDA Tier A–D document vault, chunking, and extraction ledger.'},
             {'code': 'F24', 'name': 'RFP Orchestration Pipelines', 'res_model': 'polo.rfp.orchestration', 'domain': [], 'description': 'Multi-stage RFP execution tracking and crew layouts.'},
-            {'code': 'F25', 'name': 'Bid Workspace, Compliance & BidFacts', 'res_model': 'polo.bid.fact', 'domain': [], 'description': 'Propose-only ADR-0004 Noisy-OR BidFacts & compliance rows.'},
+            {'code': 'F25', 'name': 'Bid Workspace, Compliance & BidFacts', 'res_model': 'polo.bid.fact', 'domain': [], 'description': 'Propose-only Evidence-Weighted Noisy-OR BidFacts & compliance rows.'},
             {'code': 'F26', 'name': 'Proposals Composer & Approval Gates', 'res_model': 'polo.proposal', 'domain': [], 'description': 'Structured proposal sections, red-team review & submission packs.'},
             {'code': 'F27', 'name': 'Project References & Spotlight Ref', 'res_model': 'polo.reference', 'domain': [], 'description': 'Validated client reference library and requirement matching.'},
         ),
@@ -362,8 +372,11 @@ class PoloPresalesEngine(models.AbstractModel):
     # ─── 1. Pure-Python ADR-0004 Noisy-OR Scorer & NFKC Normalizer ──────────
 
     @api.model
-    def score_evidence_noisy_or(self, weights):
-        """Exact ADR-0004 Noisy-OR formula: 1.0 - prod(1.0 - clamp(w, 0.0, 1.0))."""
+    def score_evidence_noisy_or(self, weights, capped=False, contradicted=False):
+        """Exact ADR-0004 Noisy-OR formula: 1.0 - prod(1.0 - clamp(w, 0.0, 1.0)).
+
+        When capped=True, applies ADR-0004 CEILING=0.99 and CONTRADICTED=0.45 caps.
+        """
         if not weights:
             return 0.0
         remaining = 1.0
@@ -371,7 +384,17 @@ class PoloPresalesEngine(models.AbstractModel):
             val = float(raw_w)
             clamped = max(0.0, min(1.0, val))
             remaining *= (1.0 - clamped)
-        return 1.0 - remaining
+        score = 1.0 - remaining
+        if capped:
+            score = min(ADR0004_CEILING, score)
+            if contradicted:
+                score = min(score, ADR0004_CONTRADICTED)
+        return score
+
+    @api.model
+    def score_evidence_observations(self, observations):
+        """Canonical ADR-0004 observation scorer (CEILING=0.99, CONTRADICTED=0.45, ROUND_HALF_UP)."""
+        return adr0004_score_evidence_local(observations)
 
     @api.model
     def normalize_and_hash(self, value):
@@ -481,36 +504,39 @@ class PoloPresalesEngine(models.AbstractModel):
             s2s_secret = self._get_s2s_secret()
             if engine_url and is_valid_s2s_secret(s2s_secret):
                 path = '/v1/pii/scan'
-                body = json.dumps({'text': raw_text, 'include_redacted': True}).encode('utf-8')
-                ts = int(time.time())
-                sig = sign_s2s_request(s2s_secret, ts, 'POST', path, body)
-                req = urllib.request.Request(
-                    f'{engine_url}{path}',
-                    data=body,
-                    headers={
-                        'Content-Type': 'application/json',
-                        'Accept': 'application/json',
-                        'X-Polo-S2S-Timestamp': str(ts),
-                        'X-Polo-S2S-Signature': sig,
-                    },
-                    method='POST',
-                )
-                try:
-                    with urllib.request.urlopen(req, timeout=2.5) as resp:
-                        data = json.loads(resp.read().decode('utf-8'))
-                        if isinstance(data, dict) and data.get('redacted_text') is not None:
-                            return {
-                                'redacted_text': data['redacted_text'],
-                                'has_pii': bool(data.get('has_pii', False)),
-                                'total_findings': int(data.get('total_findings', 0)),
-                                'counts_by_type': data.get('counts_by_type') or {},
-                                'source': 'polo_engine',
-                            }
-                except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
-                    _logger.warning(
-                        'polo-engine PII scan unreachable (%s); falling back to pure-Python 7-rule scrubber.',
-                        exc,
+                target_url = f'{engine_url}{path}'
+                allowed, _reason = is_url_allowed_by_egress_policy(target_url, env=self.env)
+                if allowed:
+                    body = json.dumps({'text': raw_text, 'include_redacted': True}).encode('utf-8')
+                    ts = int(time.time())
+                    sig = sign_s2s_request(s2s_secret, ts, 'POST', path, body)
+                    req = urllib.request.Request(
+                        target_url,
+                        data=body,
+                        headers={
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-Polo-S2S-Timestamp': str(ts),
+                            'X-Polo-S2S-Signature': sig,
+                        },
+                        method='POST',
                     )
+                    try:
+                        with urllib.request.urlopen(req, timeout=2.5) as resp:
+                            data = json.loads(resp.read().decode('utf-8'))
+                            if isinstance(data, dict) and data.get('redacted_text') is not None:
+                                return {
+                                    'redacted_text': data['redacted_text'],
+                                    'has_pii': bool(data.get('has_pii', False)),
+                                    'total_findings': int(data.get('total_findings', 0)),
+                                    'counts_by_type': data.get('counts_by_type') or {},
+                                    'source': 'polo_engine',
+                                }
+                    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+                        _logger.warning(
+                            'polo-engine PII scan unreachable (%s); falling back to pure-Python 7-rule scrubber.',
+                            exc,
+                        )
 
         return self._scrub_pii_local(raw_text)
 
@@ -545,25 +571,36 @@ class PoloPresalesEngine(models.AbstractModel):
         ai_opt_out=False,
         partner_id=None,
         lead_id=None,
+        company_id=None,
     ):
-        """Fail-closed guard raising AccessError on NDA Tier-D or ai_opt_out=True."""
+        """Fail-closed guard raising AccessError on missing/invalid/Tier-D nda_tier or ai_opt_out=True."""
         if bool(ai_opt_out):
             raise AccessError(
                 'AI memory access forbidden (403): ai_opt_out is enabled for this record.'
             )
 
-        if nda_tier is not None and str(nda_tier).strip() != '':
-            normalized = str(nda_tier).strip().lower()
-            if (
-                normalized in _BLOCKED_TIER_D_VALUES
-                or 'tier_d' in normalized
-                or 'tier-d' in normalized
-                or 'no_ai' in normalized
-                or normalized not in _ALLOWED_AI_NDA_TIERS
-            ):
-                raise AccessError(
-                    f"AI memory access forbidden (403): NDA tier '{nda_tier}' blocks AI/memory storage."
-                )
+        # Fail-closed on None / empty string nda_tier (closes ONT-12 fail-open gap!)
+        if nda_tier is None or str(nda_tier).strip() == '':
+            raise AccessError(
+                'AI memory access forbidden (403): NDA tier must be explicitly classified (fail-closed).'
+            )
+        normalized = str(nda_tier).strip().lower()
+        if (
+            normalized in _BLOCKED_TIER_D_VALUES
+            or 'tier_d' in normalized
+            or 'tier-d' in normalized
+            or 'no_ai' in normalized
+            or normalized not in _ALLOWED_AI_NDA_TIERS
+        ):
+            raise AccessError(
+                f"AI memory access forbidden (403): NDA tier '{nda_tier}' blocks AI/memory storage."
+            )
+
+        expected_cid = (
+            company_id.id
+            if hasattr(company_id, 'id')
+            else (int(company_id) if company_id else self.env.company.id)
+        )
 
         if partner_id:
             partner = (
@@ -571,10 +608,17 @@ class PoloPresalesEngine(models.AbstractModel):
                 if hasattr(partner_id, 'ai_opt_out')
                 else self.env['res.partner'].sudo().browse(int(partner_id)).exists()
             )
-            if partner and partner.ai_opt_out:
-                raise AccessError(
-                    f"AI memory access forbidden (403): partner '{partner.name}' has ai_opt_out enabled."
-                )
+            if partner:
+                if (
+                    not self.env.su
+                    and partner.company_id
+                    and partner.company_id.id != expected_cid
+                ):
+                    raise AccessError('Cross-tenant partner memory lookup is strictly forbidden.')
+                if partner.ai_opt_out:
+                    raise AccessError(
+                        'AI memory access forbidden (403): partner has ai_opt_out enabled.'
+                    )
 
         if lead_id:
             lead = (
@@ -583,13 +627,19 @@ class PoloPresalesEngine(models.AbstractModel):
                 else self.env['crm.lead'].sudo().browse(int(lead_id)).exists()
             )
             if lead:
+                if (
+                    not self.env.su
+                    and lead.company_id
+                    and lead.company_id.id != expected_cid
+                ):
+                    raise AccessError('Cross-tenant opportunity memory lookup is strictly forbidden.')
                 if lead.partner_id and lead.partner_id.ai_opt_out:
                     raise AccessError(
-                        f"AI memory access forbidden (403): opportunity partner '{lead.partner_id.name}' has ai_opt_out enabled."
+                        'AI memory access forbidden (403): opportunity partner has ai_opt_out enabled.'
                     )
                 if any(ws.has_tier_d_document for ws in lead.workspace_ids.sudo()):
                     raise AccessError(
-                        f"AI memory access forbidden (403): opportunity '{lead.name}' contains NDA Tier-D document(s)."
+                        'AI memory access forbidden (403): opportunity contains NDA Tier-D document(s).'
                     )
 
     @api.model
@@ -627,6 +677,11 @@ class PoloPresalesEngine(models.AbstractModel):
         base_url = (params.get_param('polo.hindsight_url', default='') or '').strip().rstrip('/')
         if not base_url:
             return None, None
+        target_url = f'{base_url}{path}'
+        allowed, reason = is_url_allowed_by_egress_policy(target_url, env=self.env)
+        if not allowed:
+            _logger.warning('Hindsight outbound call blocked by egress policy: %s', reason)
+            return None, None
         api_key = (params.get_param('polo.hindsight_api_key', default='') or '').strip()
         headers = {
             'Content-Type': 'application/json',
@@ -636,7 +691,7 @@ class PoloPresalesEngine(models.AbstractModel):
             headers['Authorization'] = f'Bearer {api_key}'
         data_bytes = json.dumps(payload).encode('utf-8') if payload is not None else None
         req = urllib.request.Request(
-            f'{base_url}{path}',
+            target_url,
             data=data_bytes,
             headers=headers,
             method=method.upper(),
@@ -1039,128 +1094,335 @@ class PoloPresalesEngine(models.AbstractModel):
         return strictest
 
     @api.model
-    def get_cockpit_snapshot(self):
-        """Return live company-scoped cockpit snapshot respecting user permissions."""
-        company = self.env.company
-        params = self.env['ir.config_parameter'].sudo()
+    def get_cockpit_snapshot(self, tabs=None):
+        """Return live company-scoped cockpit snapshot with batched SQL & optional tab scoping.
 
+        Backward-compatible: when `tabs=None`, returns the complete snapshot in <=25 SQL queries
+        (down from 150-180+ SQL). When `tabs=['overview']` (or any subset of
+        {'overview', 'gam', 'kam', 'engagement', 'serum', 'approvals'}), executes <=12 SQL.
+        """
+        company = self.env.company
+        cid = company.id
+        set_rls_company(self.env, cid)
+        cr = self.env.cr
+
+        all_tabs = {'overview', 'gam', 'kam', 'engagement', 'serum', 'approvals'}
+        if tabs is None:
+            active_tabs = all_tabs
+        elif isinstance(tabs, str):
+            active_tabs = {t.strip().lower() for t in tabs.split(',') if t.strip()} & all_tabs or all_tabs
+        else:
+            active_tabs = {str(t).strip().lower() for t in tabs if t} & all_tabs or all_tabs
+
+        params = self.env['ir.config_parameter'].sudo()
         hindsight_configured = bool((params.get_param('polo.hindsight_url', default='') or '').strip())
         rust_engine_configured = bool((params.get_param('polo.engine_url', default='') or '').strip())
         python_ai_configured = bool((params.get_param('polo.ai_url', default='') or '').strip())
         mcp_enabled = _parse_bool_param(params.get_param('polo.mcp_enabled', default='True'), default=True)
         mode = 'accelerated' if (hindsight_configured or rust_engine_configured or python_ai_configured) else 'standalone'
-
+        deployment_mode = get_deployment_mode(self.env)
         bank_id = self.get_hindsight_bank_id(company)
 
-        # Opportunities & Pipeline Stages
+        # Single combined KPI counts SQL respecting per-model read permissions (1 SQL instead of 22!)
+        can = {
+            m: (m in self.env and self.env[m].has_access('read'))
+            for m in (
+                'crm.lead',
+                'res.partner',
+                'polo.bid.fact',
+                'polo.kam.session.draft',
+                'polo.kam.initiative',
+                'polo.kam.handoff',
+                'polo.kam.prospection',
+                'polo.kam.consultant',
+                'polo.contract.agreement',
+                'polo.governance.meeting',
+                'polo.cross.sell',
+                'polo.buying.signal',
+                'polo.sales.toolkit',
+                'polo.cs.subscription',
+                'polo.cs.health.score',
+                'polo.service.case',
+                'polo.signature.request',
+                'polo.booking.page',
+                'polo.workflow',
+                'polo.webhook.subscription',
+                'polo.memos.trace',
+                'polo.audit.log',
+                'polo.serum.config.version',
+                'polo.crew',
+                'polo.crew.run',
+                'polo.ai.invocation',
+                'polo.approval.request',
+            )
+        }
+        now_dt = fields.Datetime.now()
+        count_keys = (
+            'pending_bid_facts',
+            'pending_kam_drafts',
+            'active_kam_initiatives',
+            'kam_prospections_count',
+            'kam_consultants_count',
+            'global_accounts_count',
+            'key_accounts_count',
+            'active_contracts_count',
+            'upcoming_qbr_count',
+            'open_buying_signals',
+            'sales_toolkits_count',
+            'active_subscriptions',
+            'open_service_cases',
+            'pending_signatures',
+            'booking_pages_count',
+            'active_workflows',
+            'webhooks_count',
+            'memos_traces_count',
+            'audit_events_count',
+            'published_count',
+            'crews_count',
+            'crew_runs_count',
+            'ai_invocations_count',
+            'pending_approvals_count',
+        )
+        cr.execute(
+            """
+            SELECT
+                CASE WHEN %(c_bid_fact)s THEN (SELECT COUNT(*) FROM polo_bid_fact WHERE company_id = %(cid)s AND status = 'PROPOSED') ELSE 0 END,
+                CASE WHEN %(c_kam_draft)s THEN (SELECT COUNT(*) FROM polo_kam_session_draft WHERE company_id = %(cid)s AND status = 'pending') ELSE 0 END,
+                CASE WHEN %(c_kam_init)s THEN (SELECT COUNT(*) FROM polo_kam_initiative WHERE company_id = %(cid)s AND active = TRUE AND stage IN ('initiative', 'lead')) ELSE 0 END,
+                CASE WHEN %(c_kam_prosp)s THEN (SELECT COUNT(*) FROM polo_kam_prospection WHERE company_id = %(cid)s AND active = TRUE) ELSE 0 END,
+                CASE WHEN %(c_kam_cons)s THEN (SELECT COUNT(*) FROM polo_kam_consultant WHERE company_id = %(cid)s AND active = TRUE) ELSE 0 END,
+                CASE WHEN %(c_partner)s THEN (SELECT COUNT(*) FROM res_partner WHERE (company_id = %(cid)s OR company_id IS NULL) AND is_company = TRUE AND active = TRUE AND (is_global_account = TRUE OR account_tier = 'top')) ELSE 0 END,
+                CASE WHEN %(c_partner)s THEN (SELECT COUNT(*) FROM res_partner WHERE (company_id = %(cid)s OR company_id IS NULL) AND is_company = TRUE AND active = TRUE AND account_tier IN ('key', 'top')) ELSE 0 END,
+                CASE WHEN %(c_contract)s THEN (SELECT COUNT(*) FROM polo_contract_agreement WHERE company_id = %(cid)s AND active = TRUE AND status = 'active') ELSE 0 END,
+                CASE WHEN %(c_gov)s THEN (SELECT COUNT(*) FROM polo_governance_meeting WHERE company_id = %(cid)s AND active = TRUE AND held_at >= %(now)s) ELSE 0 END,
+                CASE WHEN %(c_sig)s THEN (SELECT COUNT(*) FROM polo_buying_signal WHERE company_id = %(cid)s AND active = TRUE) ELSE 0 END,
+                CASE WHEN %(c_tk)s THEN (SELECT COUNT(*) FROM polo_sales_toolkit WHERE company_id = %(cid)s AND active = TRUE) ELSE 0 END,
+                CASE WHEN %(c_sub)s THEN (SELECT COUNT(*) FROM polo_cs_subscription WHERE company_id = %(cid)s AND active = TRUE AND status IN ('trial', 'active', 'at_risk')) ELSE 0 END,
+                CASE WHEN %(c_case)s THEN (SELECT COUNT(*) FROM polo_service_case WHERE company_id = %(cid)s AND active = TRUE AND status IN ('new', 'in_progress', 'waiting')) ELSE 0 END,
+                CASE WHEN %(c_esign)s THEN (SELECT COUNT(*) FROM polo_signature_request WHERE company_id = %(cid)s AND active = TRUE AND status IN ('draft', 'sent', 'viewed')) ELSE 0 END,
+                CASE WHEN %(c_book)s THEN (SELECT COUNT(*) FROM polo_booking_page WHERE company_id = %(cid)s AND active = TRUE AND is_active = TRUE) ELSE 0 END,
+                CASE WHEN %(c_wf)s THEN (SELECT COUNT(*) FROM polo_workflow WHERE company_id = %(cid)s AND active = TRUE AND enabled = TRUE) ELSE 0 END,
+                CASE WHEN %(c_wh)s THEN (SELECT COUNT(*) FROM polo_webhook_subscription WHERE company_id = %(cid)s AND active = TRUE AND enabled = TRUE) ELSE 0 END,
+                CASE WHEN %(c_memos)s THEN (SELECT COUNT(*) FROM polo_memos_trace WHERE company_id = %(cid)s AND COALESCE(hindsight_sync_state, '') <> 'erased_gdpr') ELSE 0 END,
+                CASE WHEN %(c_audit)s THEN (SELECT COUNT(*) FROM polo_audit_log WHERE company_id = %(cid)s) ELSE 0 END,
+                CASE WHEN %(c_serum)s THEN (SELECT COUNT(*) FROM polo_serum_config_version WHERE company_id = %(cid)s AND status = 'published') ELSE 0 END,
+                CASE WHEN %(c_crew)s THEN (SELECT COUNT(*) FROM polo_crew WHERE company_id = %(cid)s AND active = TRUE) ELSE 0 END,
+                CASE WHEN %(c_crun)s THEN (SELECT COUNT(*) FROM polo_crew_run WHERE company_id = %(cid)s) ELSE 0 END,
+                CASE WHEN %(c_aiinv)s THEN (SELECT COUNT(*) FROM polo_ai_invocation WHERE company_id = %(cid)s) ELSE 0 END,
+                CASE WHEN %(c_appr)s THEN (SELECT COUNT(*) FROM polo_approval_request WHERE company_id = %(cid)s AND status = 'pending') ELSE 0 END
+            """,
+            {
+                'cid': cid,
+                'now': now_dt,
+                'c_bid_fact': can['polo.bid.fact'],
+                'c_kam_draft': can['polo.kam.session.draft'],
+                'c_kam_init': can['polo.kam.initiative'],
+                'c_kam_prosp': can['polo.kam.prospection'],
+                'c_kam_cons': can['polo.kam.consultant'],
+                'c_partner': can['res.partner'],
+                'c_contract': can['polo.contract.agreement'],
+                'c_gov': can['polo.governance.meeting'],
+                'c_sig': can['polo.buying.signal'],
+                'c_tk': can['polo.sales.toolkit'],
+                'c_sub': can['polo.cs.subscription'],
+                'c_case': can['polo.service.case'],
+                'c_esign': can['polo.signature.request'],
+                'c_book': can['polo.booking.page'],
+                'c_wf': can['polo.workflow'],
+                'c_wh': can['polo.webhook.subscription'],
+                'c_memos': can['polo.memos.trace'],
+                'c_audit': can['polo.audit.log'],
+                'c_serum': can['polo.serum.config.version'],
+                'c_crew': can['polo.crew'],
+                'c_crun': can['polo.crew.run'],
+                'c_aiinv': can['polo.ai.invocation'],
+                'c_appr': can['polo.approval.request'],
+            },
+        )
+        counts = dict(zip(count_keys, [int(v or 0) for v in cr.fetchone()]))
+
+        # Opportunities & Pipeline Stages (2 SQL total: 1 stage/KPI agg + 1 top-15 with lateral NDA tier)
         opportunities_data = []
         stages_data = []
         open_opps_count = 0
         total_value_micros = 0
         weighted_value_micros = 0
 
-        Lead = self.env['crm.lead']
-        if Lead.has_access('read'):
-            opp_domain = [
-                ('type', '=', 'opportunity'),
-                ('active', '=', True),
-                '|',
-                ('company_id', '=', company.id),
-                ('company_id', '=', False),
-            ]
-            all_opps = Lead.search(opp_domain, order='write_date desc, id desc')
-            stage_buckets = {}
-            for opp in all_opps:
-                micros = int(opp.value_micros or round((opp.expected_revenue or 0.0) * 1_000_000))
-                prob = float(opp.probability or 0.0)
-                is_closed = bool(
-                    (opp.stage_id and (opp.stage_id.is_won or opp.stage_id.is_lost))
-                    or opp.stage_key in ('closed_won', 'closed_lost')
-                )
+        if can['crm.lead']:
+            lang = self.env.lang or 'en_US'
+            cr.execute(
+                """
+                SELECT
+                    COALESCE(l.stage_id, 0) AS st_id,
+                    COALESCE(s.name->>%(lang)s, s.name->>'en_US', 'Unassigned') AS st_name,
+                    COALESCE(s.stage_key, '') AS st_key,
+                    COALESCE(s.sequence, 999) AS st_seq,
+                    COALESCE(s.is_won, FALSE) AS is_won,
+                    COALESCE(s.is_lost, FALSE) AS is_lost,
+                    COUNT(*) AS cnt,
+                    SUM(
+                        CASE WHEN COALESCE(l.value_micros, 0) <> 0
+                             THEN l.value_micros
+                             ELSE ROUND(COALESCE(l.expected_revenue, 0)::numeric * 1000000)::bigint
+                        END
+                    ) AS val_micros,
+                    SUM(
+                        ROUND(
+                            (
+                                CASE WHEN COALESCE(l.value_micros, 0) <> 0
+                                     THEN l.value_micros
+                                     ELSE ROUND(COALESCE(l.expected_revenue, 0)::numeric * 1000000)::bigint
+                                END
+                            )::numeric * COALESCE(l.probability, 0)::numeric / 100.0
+                        )::bigint
+                    ) AS weighted_micros
+                FROM crm_lead l
+                LEFT JOIN crm_stage s ON s.id = l.stage_id
+                WHERE l.type = 'opportunity'
+                  AND l.active = TRUE
+                  AND (l.company_id = %(cid)s OR l.company_id IS NULL)
+                GROUP BY l.stage_id, s.name, s.stage_key, s.sequence, s.is_won, s.is_lost
+                ORDER BY COALESCE(s.sequence, 999), COALESCE(l.stage_id, 0)
+                """,
+                {'cid': cid, 'lang': lang},
+            )
+            for st_id, st_name, st_key, _seq, is_won, is_lost, cnt, val_m, w_m in cr.fetchall():
+                val_int = int(val_m or 0)
+                w_int = int(w_m or 0)
+                cnt_int = int(cnt or 0)
+                is_closed = bool(is_won or is_lost or st_key in ('closed_won', 'closed_lost'))
                 if not is_closed:
-                    open_opps_count += 1
-                    total_value_micros += micros
-                    weighted_value_micros += int(round(micros * (prob / 100.0)))
-
-                st_id = opp.stage_id.id if opp.stage_id else 0
-                if st_id not in stage_buckets:
-                    stage_buckets[st_id] = {
-                        'id': st_id,
-                        'name': opp.stage_id.name if opp.stage_id else 'Unassigned',
-                        'stage_key': (opp.stage_id.stage_key if opp.stage_id else '') or '',
-                        'sequence': opp.stage_id.sequence if opp.stage_id else 999,
-                        'count': 0,
-                        'value_micros': 0,
-                    }
-                stage_buckets[st_id]['count'] += 1
-                stage_buckets[st_id]['value_micros'] += micros
-
-            stages_data = [
-                {
-                    'id': item['id'],
-                    'name': item['name'],
-                    'stage_key': item['stage_key'],
-                    'count': item['count'],
-                    'value_micros': item['value_micros'],
-                }
-                for item in sorted(stage_buckets.values(), key=lambda s: (s['sequence'], s['id']))
-            ]
-
-            for opp in all_opps[:15]:
-                micros = int(opp.value_micros or round((opp.expected_revenue or 0.0) * 1_000_000))
-                opportunities_data.append({
-                    'id': opp.id,
-                    'opp_code': opp.opp_code or f'CRM-{opp.id}',
-                    'name': opp.name,
-                    'partner_name': opp.partner_id.name if opp.partner_id else '',
-                    'stage_name': opp.stage_id.name if opp.stage_id else 'Unassigned',
-                    'value_micros': micros,
-                    'probability': float(opp.probability or 0.0),
-                    'nda_tier': self._compute_opportunity_nda_tier(opp),
+                    open_opps_count += cnt_int
+                    total_value_micros += val_int
+                    weighted_value_micros += w_int
+                stages_data.append({
+                    'id': int(st_id),
+                    'name': st_name or 'Unassigned',
+                    'stage_key': st_key or '',
+                    'count': cnt_int,
+                    'value_micros': val_int,
                 })
 
-        # BidFacts
+            if 'overview' in active_tabs:
+                cr.execute(
+                    """
+                    SELECT
+                        l.id,
+                        COALESCE(l.opp_code, 'CRM-' || l.id::text) AS opp_code,
+                        l.name,
+                        COALESCE(p.name, '') AS partner_name,
+                        COALESCE(s.name->>%(lang)s, s.name->>'en_US', 'Unassigned') AS stage_name,
+                        CASE WHEN COALESCE(l.value_micros, 0) <> 0
+                             THEN l.value_micros
+                             ELSE ROUND(COALESCE(l.expected_revenue, 0)::numeric * 1000000)::bigint
+                        END AS val_micros,
+                        COALESCE(l.probability, 0.0) AS prob,
+                        COALESCE(
+                            (
+                                SELECT d.nda_tier
+                                FROM polo_bid_document d
+                                LEFT JOIN polo_bid_workspace w ON w.id = d.workspace_id
+                                WHERE d.active = TRUE
+                                  AND (d.lead_id = l.id OR w.lead_id = l.id)
+                                ORDER BY CASE d.nda_tier
+                                    WHEN 'tier_d_no_ai' THEN 4
+                                    WHEN 'strict' THEN 3
+                                    WHEN 'standard' THEN 2
+                                    WHEN 'public' THEN 1
+                                    ELSE 4
+                                END DESC
+                                LIMIT 1
+                            ),
+                            'standard'
+                        ) AS nda_tier
+                    FROM crm_lead l
+                    LEFT JOIN res_partner p ON p.id = l.partner_id
+                    LEFT JOIN crm_stage s ON s.id = l.stage_id
+                    WHERE l.type = 'opportunity'
+                      AND l.active = TRUE
+                      AND (l.company_id = %(cid)s OR l.company_id IS NULL)
+                    ORDER BY l.write_date DESC, l.id DESC
+                    LIMIT 15
+                    """,
+                    {'cid': cid, 'lang': lang},
+                )
+                for oid, ocode, oname, pname, sname, vm, prob, nda in cr.fetchall():
+                    opportunities_data.append({
+                        'id': oid,
+                        'opp_code': ocode,
+                        'name': oname,
+                        'partner_name': pname or '',
+                        'stage_name': sname or 'Unassigned',
+                        'value_micros': int(vm or 0),
+                        'probability': float(prob or 0.0),
+                        'nda_tier': nda or 'standard',
+                    })
+
+        # BidFacts (1 SQL)
         bid_facts_data = []
-        pending_bid_facts = 0
-        BidFact = self.env['polo.bid.fact']
-        if BidFact.has_access('read'):
-            fact_domain = [('company_id', '=', company.id)]
-            pending_bid_facts = BidFact.search_count(fact_domain + [('status', '=', 'PROPOSED')])
-            facts = BidFact.search(fact_domain, order='create_date desc, id desc', limit=15)
-            for fact in facts:
+        if can['polo.bid.fact'] and 'overview' in active_tabs:
+            cr.execute(
+                """
+                SELECT f.id, f.claim, f.verdict, f.status, f.band, f.score_bps,
+                       f.evidence_kinds_json, f.subject_type, COALESCE(w.name, '')
+                FROM polo_bid_fact f
+                LEFT JOIN polo_bid_workspace w ON w.id = f.workspace_id
+                WHERE f.company_id = %s
+                ORDER BY f.create_date DESC, f.id DESC
+                LIMIT 15
+                """,
+                (cid,),
+            )
+            for fid, claim, verdict, status, band, bps, ek_json, stype, wname in cr.fetchall():
+                try:
+                    ek = json.loads(ek_json or '[]')
+                    if not isinstance(ek, list):
+                        ek = []
+                except ValueError:
+                    ek = []
+                bps_int = int(bps or 0)
                 bid_facts_data.append({
-                    'id': fact.id,
-                    'claim': fact.claim,
-                    'claim_text': fact.claim,
-                    'verdict': fact.verdict or 'COMPLIANT',
-                    'status': fact.status,
-                    'band': fact.band,
-                    'score_bps': int(fact.score_bps or 0),
-                    'confidence': round(float(fact.score_bps or 0) / 100.0, 1),
-                    'evidence_kinds': fact.get_evidence_kinds(),
-                    'subject_type': fact.subject_type,
-                    'workspace_name': fact.workspace_id.name if fact.workspace_id else '',
+                    'id': fid,
+                    'claim': claim,
+                    'claim_text': claim,
+                    'verdict': verdict or 'COMPLIANT',
+                    'status': status,
+                    'band': band,
+                    'score_bps': bps_int,
+                    'confidence': round(float(bps_int) / 100.0, 1),
+                    'evidence_kinds': ek,
+                    'subject_type': stype,
+                    'workspace_name': wname or '',
                 })
 
-        # KAM Drafts & Initiatives
+        # KAM Drafts (1 SQL)
         kam_drafts_data = []
-        pending_kam_drafts = 0
-        KamDraft = self.env['polo.kam.session.draft']
-        if KamDraft.has_access('read'):
-            draft_domain = [('company_id', '=', company.id), ('status', '=', 'pending')]
-            pending_kam_drafts = KamDraft.search_count(draft_domain)
-            drafts = KamDraft.search(draft_domain, order='create_date desc, id desc', limit=10)
-            for dr in drafts:
+        if can['polo.kam.session.draft'] and ('overview' in active_tabs or 'kam' in active_tabs):
+            cr.execute(
+                """
+                SELECT d.id, COALESCE(p.name, ''), COALESCE(s.title, ''), d.status,
+                       d.source, d.confidence_bps, d.note_draft_json,
+                       d.task_drafts_json, d.initiative_drafts_json, d.create_date
+                FROM polo_kam_session_draft d
+                LEFT JOIN res_partner p ON p.id = d.partner_id
+                LEFT JOIN polo_kam_session s ON s.id = d.session_id
+                WHERE d.company_id = %s AND d.status = 'pending'
+                ORDER BY d.create_date DESC, d.id DESC
+                LIMIT 10
+                """,
+                (cid,),
+            )
+            for did, pname, stitle, status, src, cbps, njson, tjson, ijson, cdate in cr.fetchall():
                 try:
-                    note_obj = json.loads(dr.note_draft_json or '{}')
+                    note_obj = json.loads(njson or '{}')
                 except ValueError:
                     note_obj = {}
                 try:
-                    tasks_arr = json.loads(dr.task_drafts_json or '[]')
+                    tasks_arr = json.loads(tjson or '[]')
                 except ValueError:
                     tasks_arr = []
                 try:
-                    inits_arr = json.loads(dr.initiative_drafts_json or '[]')
+                    inits_arr = json.loads(ijson or '[]')
                 except ValueError:
                     inits_arr = []
                 summary = (
@@ -1169,383 +1431,396 @@ class PoloPresalesEngine(models.AbstractModel):
                     or note_obj.get('body')
                     or note_obj.get('title')
                     or ''
-                )
+                ) if isinstance(note_obj, dict) else ''
                 kam_drafts_data.append({
-                    'id': dr.id,
-                    'partner_name': dr.partner_id.name if dr.partner_id else '',
-                    'session_title': dr.session_id.title if dr.session_id else '',
-                    'status': dr.status,
-                    'source': dr.source or 'dust_agent',
-                    'confidence_bps': int(dr.confidence_bps or 0),
+                    'id': did,
+                    'partner_name': pname or '',
+                    'session_title': stitle or '',
+                    'status': status,
+                    'source': src or 'dust_agent',
+                    'confidence_bps': int(cbps or 0),
                     'summary': str(summary)[:240],
                     'task_count': len(tasks_arr) if isinstance(tasks_arr, list) else 0,
                     'initiative_count': len(inits_arr) if isinstance(inits_arr, list) else 0,
-                    'create_date': dr.create_date.isoformat() if dr.create_date else None,
+                    'create_date': cdate.isoformat() if cdate else None,
                 })
 
-        # Active KAM Initiatives & Full KAM Snapshot
-        active_kam_initiatives = 0
+        # KAM Initiatives & Handoffs (2 SQL, only when 'kam' requested)
         kam_initiatives_data = []
-        KamInit = self.env['polo.kam.initiative']
-        if KamInit.has_access('read'):
-            init_base = [('company_id', '=', company.id), ('active', '=', True)]
-            active_kam_initiatives = KamInit.search_count(
-                init_base + [('stage', 'in', ('initiative', 'lead'))]
+        if can['polo.kam.initiative'] and 'kam' in active_tabs:
+            cr.execute(
+                """
+                SELECT i.id, i.title, i.partner_id, COALESCE(p.name, ''), i.stage,
+                       i.priority, i.estimated_value_micros, COALESCE(up.name, ''), i.converted_lead_id
+                FROM polo_kam_initiative i
+                LEFT JOIN res_partner p ON p.id = i.partner_id
+                LEFT JOIN res_users u ON u.id = i.owner_id
+                LEFT JOIN res_partner up ON up.id = u.partner_id
+                WHERE i.company_id = %s AND i.active = TRUE
+                ORDER BY i.last_activity_at DESC, i.id DESC
+                LIMIT 15
+                """,
+                (cid,),
             )
-            inits = KamInit.search(init_base, order='last_activity_at desc, id desc', limit=15)
-            for rec in inits:
+            for iid, title, pid, pname, stage, prio, est_m, oname, clid in cr.fetchall():
                 kam_initiatives_data.append({
-                    'id': rec.id,
-                    'title': rec.title,
-                    'partner_id': rec.partner_id.id if rec.partner_id else False,
-                    'partner_name': rec.partner_id.name if rec.partner_id else '',
-                    'stage': rec.stage,
-                    'priority': rec.priority,
-                    'estimated_value_micros': int(rec.estimated_value_micros or 0),
-                    'owner_name': rec.owner_id.name if rec.owner_id else '',
-                    'converted_lead_id': rec.converted_lead_id.id if rec.converted_lead_id else False,
+                    'id': iid,
+                    'title': title,
+                    'partner_id': pid or False,
+                    'partner_name': pname or '',
+                    'stage': stage,
+                    'priority': prio,
+                    'estimated_value_micros': int(est_m or 0),
+                    'owner_name': oname or '',
+                    'converted_lead_id': clid or False,
                 })
 
         kam_handoffs_data = []
-        KamHandoff = self.env['polo.kam.handoff']
-        if KamHandoff.has_access('read'):
-            handoffs = KamHandoff.search(
-                [('company_id', '=', company.id), ('active', '=', True)],
-                order='create_date desc, id desc',
-                limit=10,
+        if can['polo.kam.handoff'] and 'kam' in active_tabs:
+            cr.execute(
+                """
+                SELECT h.id, COALESCE(i.title, ''), COALESCE(p.name, ''), h.status,
+                       h.target_system, h.external_ref, COALESCE(l.opp_code, ''), h.exported_at
+                FROM polo_kam_handoff h
+                LEFT JOIN polo_kam_initiative i ON i.id = h.initiative_id
+                LEFT JOIN res_partner p ON p.id = h.partner_id
+                LEFT JOIN crm_lead l ON l.id = h.lead_id
+                WHERE h.company_id = %s AND h.active = TRUE
+                ORDER BY h.create_date DESC, h.id DESC
+                LIMIT 10
+                """,
+                (cid,),
             )
-            for hf in handoffs:
+            for hid, ititle, pname, status, tsys, extref, ocode, exp_at in cr.fetchall():
                 kam_handoffs_data.append({
-                    'id': hf.id,
-                    'initiative_title': hf.initiative_id.title if hf.initiative_id else '',
-                    'partner_name': hf.partner_id.name if hf.partner_id else '',
-                    'status': hf.status,
-                    'target_system': hf.target_system or 'abc_om',
-                    'external_ref': hf.external_ref or '',
-                    'opp_code': hf.lead_id.opp_code if hf.lead_id else '',
-                    'exported_at': hf.exported_at.isoformat() if hf.exported_at else None,
+                    'id': hid,
+                    'initiative_title': ititle or '',
+                    'partner_name': pname or '',
+                    'status': status,
+                    'target_system': tsys or 'abc_om',
+                    'external_ref': extref or '',
+                    'opp_code': ocode or '',
+                    'exported_at': exp_at.isoformat() if exp_at else None,
                 })
 
-        kam_prospections_count = 0
-        KamProspection = self.env['polo.kam.prospection']
-        if KamProspection.has_access('read'):
-            kam_prospections_count = KamProspection.search_count([
-                ('company_id', '=', company.id),
-                ('active', '=', True),
-            ])
-
-        kam_consultants_count = 0
-        KamConsultant = self.env['polo.kam.consultant']
-        if KamConsultant.has_access('read'):
-            kam_consultants_count = KamConsultant.search_count([
-                ('company_id', '=', company.id),
-                ('active', '=', True),
-            ])
-
-        # Global Accounts (GAM) & Key Accounts (KAM) on res.partner
+        # Global Accounts (GAM) & Key Accounts (KAM)
         global_accounts_data = []
         key_accounts_data = []
-        global_accounts_count = 0
-        key_accounts_count = 0
-        Partner = self.env['res.partner']
-        if Partner.has_access('read'):
-            company_or_shared = ['|', ('company_id', '=', company.id), ('company_id', '=', False)]
-            gam_domain = expression.AND([
-                [('is_company', '=', True), ('active', '=', True)],
-                ['|', ('is_global_account', '=', True), ('account_tier', '=', 'top')],
-                company_or_shared,
-            ])
-            global_accounts_count = Partner.search_count(gam_domain)
-            gam_recs = Partner.search(
-                gam_domain,
-                order='is_global_account desc, top_account_rank asc, name asc',
-                limit=15,
-            )
-            for acc in gam_recs:
-                global_accounts_data.append({
-                    'id': acc.id,
-                    'name': acc.name,
-                    'is_global_account': bool(acc.is_global_account),
-                    'account_tier': acc.account_tier or 'standard',
-                    'gam_region_scope': acc.gam_region_scope or 'global',
-                    'global_account_owner': acc.global_account_owner_id.name if acc.global_account_owner_id else '',
-                    'global_subsidiary_count': int(acc.global_subsidiary_count or 0),
-                    'global_countries_summary': acc.global_countries_summary or '',
-                    'global_open_pipeline_micros': int(acc.global_open_pipeline_micros or 0),
-                    'global_open_initiatives_count': int(acc.global_open_initiatives_count or 0),
-                    'global_active_contracts_count': int(acc.global_active_contracts_count or 0),
-                    'global_whitespace_arr_micros': int(acc.global_whitespace_arr_micros or 0),
-                    'kam_status': acc.kam_status or 'identified',
-                })
+        if can['res.partner']:
+            if 'gam' in active_tabs:
+                Partner = self.env['res.partner']
+                company_or_shared = ['|', ('company_id', '=', cid), ('company_id', '=', False)]
+                gam_domain = expression.AND([
+                    [('is_company', '=', True), ('active', '=', True)],
+                    ['|', ('is_global_account', '=', True), ('account_tier', '=', 'top')],
+                    company_or_shared,
+                ])
+                gam_recs = Partner.search(
+                    gam_domain,
+                    order='is_global_account desc, top_account_rank asc, name asc',
+                    limit=15,
+                )
+                # Uses batched _compute_gam_rollups (<=6 constant SQL for all 15 accounts!)
+                for acc in gam_recs:
+                    global_accounts_data.append({
+                        'id': acc.id,
+                        'name': acc.name,
+                        'is_global_account': bool(acc.is_global_account),
+                        'account_tier': acc.account_tier or 'standard',
+                        'gam_region_scope': acc.gam_region_scope or 'global',
+                        'global_account_owner': acc.global_account_owner_id.name if acc.global_account_owner_id else '',
+                        'global_subsidiary_count': int(acc.global_subsidiary_count or 0),
+                        'global_countries_summary': acc.global_countries_summary or '',
+                        'global_open_pipeline_micros': int(acc.global_open_pipeline_micros or 0),
+                        'global_open_initiatives_count': int(acc.global_open_initiatives_count or 0),
+                        'global_active_contracts_count': int(acc.global_active_contracts_count or 0),
+                        'global_whitespace_arr_micros': int(acc.global_whitespace_arr_micros or 0),
+                        'kam_status': acc.kam_status or 'identified',
+                    })
 
-            kam_acc_domain = expression.AND([
-                [('is_company', '=', True), ('active', '=', True)],
-                [('account_tier', 'in', ('key', 'top'))],
-                company_or_shared,
-            ])
-            key_accounts_count = Partner.search_count(kam_acc_domain)
-            kam_acc_recs = Partner.search(
-                kam_acc_domain,
-                order='top_account_rank asc, name asc',
-                limit=15,
-            )
-            for acc in kam_acc_recs:
-                key_accounts_data.append({
-                    'id': acc.id,
-                    'name': acc.name,
-                    'account_tier': acc.account_tier or 'key',
-                    'top_account_rank': int(acc.top_account_rank or 0),
-                    'kam_status': acc.kam_status or 'identified',
-                    'kam_owner_model': acc.kam_owner_model or '',
-                    'key_account_owner': acc.key_account_owner_id.name if acc.key_account_owner_id else '',
-                    'is_global_account': bool(acc.is_global_account),
-                    'consultants_count': len(acc.kam_consultant_ids.filtered('active')),
-                })
+            if 'kam' in active_tabs:
+                cr.execute(
+                    """
+                    SELECT p.id, p.name, p.account_tier, p.top_account_rank, p.kam_status,
+                           p.kam_owner_model, COALESCE(up.name, ''), p.is_global_account,
+                           (SELECT COUNT(*) FROM polo_kam_consultant kc
+                            WHERE kc.partner_id = p.id AND kc.active = TRUE) AS c_cnt
+                    FROM res_partner p
+                    LEFT JOIN res_users u ON u.id = p.key_account_owner_id
+                    LEFT JOIN res_partner up ON up.id = u.partner_id
+                    WHERE p.is_company = TRUE
+                      AND p.active = TRUE
+                      AND p.account_tier IN ('key', 'top')
+                      AND (p.company_id = %s OR p.company_id IS NULL)
+                    ORDER BY p.top_account_rank ASC NULLS LAST, p.name ASC
+                    LIMIT 15
+                    """,
+                    (cid,),
+                )
+                for aid, aname, atier, arank, kstat, kom, koname, is_gam, ccnt in cr.fetchall():
+                    key_accounts_data.append({
+                        'id': aid,
+                        'name': aname,
+                        'account_tier': atier or 'key',
+                        'top_account_rank': int(arank or 0),
+                        'kam_status': kstat or 'identified',
+                        'kam_owner_model': kom or '',
+                        'key_account_owner': koname or '',
+                        'is_global_account': bool(is_gam),
+                        'consultants_count': int(ccnt or 0),
+                    })
 
-        # GAM Governance: Contracts, QBR Meetings, Cross-Sell Whitespace, Buying Signals, Toolkits
-        active_contracts_count = 0
+        # GAM Governance (4 single SQL queries when 'gam' requested)
         gam_contracts_data = []
-        Contract = self.env['polo.contract.agreement']
-        if Contract.has_access('read'):
-            contract_base = [('company_id', '=', company.id), ('active', '=', True)]
-            active_contracts_count = Contract.search_count(contract_base + [('status', '=', 'active')])
-            for ct in Contract.search(contract_base, order='next_review_date asc, id desc', limit=12):
-                gam_contracts_data.append({
-                    'id': ct.id,
-                    'name': ct.name,
-                    'partner_id': ct.partner_id.id if ct.partner_id else False,
-                    'partner_name': ct.partner_id.name if ct.partner_id else '',
-                    'contract_type': ct.contract_type,
-                    'global_rebate_bps': int(ct.global_rebate_bps or 0),
-                    'rate_review_schedule': ct.rate_review_schedule,
-                    'next_review_date': ct.next_review_date.isoformat() if ct.next_review_date else None,
-                    'expiry_date': ct.expiry_date.isoformat() if ct.expiry_date else None,
-                    'status': ct.status,
-                })
-
-        upcoming_qbr_count = 0
         gam_meetings_data = []
-        GovMeeting = self.env['polo.governance.meeting']
-        if GovMeeting.has_access('read'):
-            now_dt = fields.Datetime.now()
-            meeting_base = [('company_id', '=', company.id), ('active', '=', True)]
-            upcoming_qbr_count = GovMeeting.search_count(meeting_base + [('held_at', '>=', now_dt)])
-            for mt in GovMeeting.search(meeting_base, order='held_at desc, id desc', limit=10):
-                open_actions = len(mt.action_ids.filtered(lambda a: a.active and a.status != 'done'))
-                gam_meetings_data.append({
-                    'id': mt.id,
-                    'title': mt.title,
-                    'partner_id': mt.partner_id.id if mt.partner_id else False,
-                    'partner_name': mt.partner_id.name if mt.partner_id else '',
-                    'meeting_type': mt.meeting_type,
-                    'held_at': mt.held_at.isoformat() if mt.held_at else None,
-                    'summary': (mt.summary or '')[:220],
-                    'open_actions_count': open_actions,
-                })
-
         gam_cross_sell_data = []
-        CrossSell = self.env['polo.cross.sell']
-        if CrossSell.has_access('read'):
-            for cs in CrossSell.search(
-                [('company_id', '=', company.id), ('active', '=', True)],
-                order='estimated_value_micros desc, id desc',
-                limit=12,
-            ):
-                gam_cross_sell_data.append({
-                    'id': cs.id,
-                    'offer_name': cs.offer_name,
-                    'competency': cs.competency,
-                    'partner_id': cs.partner_id.id if cs.partner_id else False,
-                    'partner_name': cs.partner_id.name if cs.partner_id else '',
-                    'status': cs.status,
-                    'estimated_value_micros': int(cs.estimated_value_micros or 0),
-                    'due_date': cs.due_date.isoformat() if cs.due_date else None,
-                })
-
-        open_buying_signals = 0
         gam_signals_data = []
-        BuyingSignal = self.env['polo.buying.signal']
-        if BuyingSignal.has_access('read'):
-            sig_base = [('company_id', '=', company.id), ('active', '=', True)]
-            open_buying_signals = BuyingSignal.search_count(sig_base)
-            for sig in BuyingSignal.search(sig_base, order='signal_date desc, id desc', limit=10):
-                gam_signals_data.append({
-                    'id': sig.id,
-                    'title': sig.title,
-                    'partner_id': sig.partner_id.id if sig.partner_id else False,
-                    'partner_name': sig.partner_id.name if sig.partner_id else '',
-                    'source': sig.source,
-                    'theme': sig.theme or '',
-                    'trust_badge': sig.trust_badge,
-                    'signal_date': sig.signal_date.isoformat() if sig.signal_date else None,
-                    'recommended_action': (sig.recommended_action or '')[:180],
-                })
+        if 'gam' in active_tabs:
+            if can['polo.contract.agreement']:
+                cr.execute(
+                    """
+                    SELECT c.id, c.name, c.partner_id, COALESCE(p.name, ''), c.contract_type,
+                           c.global_rebate_bps, c.rate_review_schedule, c.next_review_date,
+                           c.expiry_date, c.status
+                    FROM polo_contract_agreement c
+                    LEFT JOIN res_partner p ON p.id = c.partner_id
+                    WHERE c.company_id = %s AND c.active = TRUE
+                    ORDER BY c.next_review_date ASC NULLS LAST, c.id DESC
+                    LIMIT 12
+                    """,
+                    (cid,),
+                )
+                for r in cr.fetchall():
+                    gam_contracts_data.append({
+                        'id': r[0],
+                        'name': r[1],
+                        'partner_id': r[2] or False,
+                        'partner_name': r[3] or '',
+                        'contract_type': r[4],
+                        'global_rebate_bps': int(r[5] or 0),
+                        'rate_review_schedule': r[6],
+                        'next_review_date': r[7].isoformat() if r[7] else None,
+                        'expiry_date': r[8].isoformat() if r[8] else None,
+                        'status': r[9],
+                    })
 
-        sales_toolkits_count = 0
-        SalesToolkit = self.env['polo.sales.toolkit']
-        if SalesToolkit.has_access('read'):
-            sales_toolkits_count = SalesToolkit.search_count([
-                ('company_id', '=', company.id),
-                ('active', '=', True),
-            ])
+            if can['polo.governance.meeting']:
+                cr.execute(
+                    """
+                    SELECT m.id, m.title, m.partner_id, COALESCE(p.name, ''), m.meeting_type,
+                           m.held_at, m.summary,
+                           (SELECT COUNT(*) FROM polo_governance_action a
+                            WHERE a.meeting_id = m.id AND a.active = TRUE AND a.status <> 'done')
+                    FROM polo_governance_meeting m
+                    LEFT JOIN res_partner p ON p.id = m.partner_id
+                    WHERE m.company_id = %s AND m.active = TRUE
+                    ORDER BY m.held_at DESC, m.id DESC
+                    LIMIT 10
+                    """,
+                    (cid,),
+                )
+                for r in cr.fetchall():
+                    gam_meetings_data.append({
+                        'id': r[0],
+                        'title': r[1],
+                        'partner_id': r[2] or False,
+                        'partner_name': r[3] or '',
+                        'meeting_type': r[4],
+                        'held_at': r[5].isoformat() if r[5] else None,
+                        'summary': (r[6] or '')[:220],
+                        'open_actions_count': int(r[7] or 0),
+                    })
 
-        # Engagement: Customer Success, Service Desk, E-Sign, Booking, Workflows & Webhooks
-        active_subscriptions = 0
+            if can['polo.cross.sell']:
+                cr.execute(
+                    """
+                    SELECT x.id, x.offer_name, x.competency, x.partner_id, COALESCE(p.name, ''),
+                           x.status, x.estimated_value_micros, x.due_date
+                    FROM polo_cross_sell x
+                    LEFT JOIN res_partner p ON p.id = x.partner_id
+                    WHERE x.company_id = %s AND x.active = TRUE
+                    ORDER BY x.estimated_value_micros DESC, x.id DESC
+                    LIMIT 12
+                    """,
+                    (cid,),
+                )
+                for r in cr.fetchall():
+                    gam_cross_sell_data.append({
+                        'id': r[0],
+                        'offer_name': r[1],
+                        'competency': r[2],
+                        'partner_id': r[3] or False,
+                        'partner_name': r[4] or '',
+                        'status': r[5],
+                        'estimated_value_micros': int(r[6] or 0),
+                        'due_date': r[7].isoformat() if r[7] else None,
+                    })
+
+            if can['polo.buying.signal']:
+                cr.execute(
+                    """
+                    SELECT s.id, s.title, s.partner_id, COALESCE(p.name, ''), s.source,
+                           s.theme, s.trust_badge, s.signal_date, s.recommended_action
+                    FROM polo_buying_signal s
+                    LEFT JOIN res_partner p ON p.id = s.partner_id
+                    WHERE s.company_id = %s AND s.active = TRUE
+                    ORDER BY s.signal_date DESC, s.id DESC
+                    LIMIT 10
+                    """,
+                    (cid,),
+                )
+                for r in cr.fetchall():
+                    gam_signals_data.append({
+                        'id': r[0],
+                        'title': r[1],
+                        'partner_id': r[2] or False,
+                        'partner_name': r[3] or '',
+                        'source': r[4],
+                        'theme': r[5] or '',
+                        'trust_badge': r[6],
+                        'signal_date': r[7].isoformat() if r[7] else None,
+                        'recommended_action': (r[8] or '')[:180],
+                    })
+
+        # Engagement (4 single SQL queries when 'engagement' requested)
         subscriptions_data = []
-        CsSub = self.env['polo.cs.subscription']
-        if CsSub.has_access('read'):
-            sub_base = [('company_id', '=', company.id), ('active', '=', True)]
-            active_subscriptions = CsSub.search_count(
-                sub_base + [('status', 'in', ('trial', 'active', 'at_risk'))]
-            )
-            for sub in CsSub.search(sub_base, order='renewal_date asc, arr_micros desc', limit=12):
-                subscriptions_data.append({
-                    'id': sub.id,
-                    'partner_id': sub.partner_id.id if sub.partner_id else False,
-                    'partner_name': sub.partner_id.name if sub.partner_id else '',
-                    'plan_name': sub.plan_name,
-                    'arr_micros': int(sub.arr_micros or 0),
-                    'seats': int(sub.seats or 0),
-                    'renewal_date': sub.renewal_date.isoformat() if sub.renewal_date else None,
-                    'status': sub.status,
-                    'owner_name': sub.owner_id.name if sub.owner_id else '',
-                    'auto_renew': bool(sub.auto_renew),
-                })
-
         health_scores_data = []
-        CsHealth = self.env['polo.cs.health.score']
-        if CsHealth.has_access('read'):
-            for hs in CsHealth.search(
-                [('company_id', '=', company.id)],
-                order='computed_at desc, id desc',
-                limit=12,
-            ):
-                health_scores_data.append({
-                    'id': hs.id,
-                    'partner_id': hs.partner_id.id if hs.partner_id else False,
-                    'partner_name': hs.partner_id.name if hs.partner_id else '',
-                    'score': int(hs.score or 0),
-                    'band': hs.band or 'neutral',
-                    'computed_at': hs.computed_at.isoformat() if hs.computed_at else None,
-                })
-
-        open_service_cases = 0
         service_cases_data = []
-        ServiceCase = self.env['polo.service.case']
-        if ServiceCase.has_access('read'):
-            case_base = [('company_id', '=', company.id), ('active', '=', True)]
-            open_service_cases = ServiceCase.search_count(
-                case_base + [('status', 'in', ('new', 'in_progress', 'waiting'))]
-            )
-            for sc in ServiceCase.search(case_base, order='priority desc, sla_deadline asc, id desc', limit=12):
-                service_cases_data.append({
-                    'id': sc.id,
-                    'case_number': sc.case_number,
-                    'name': sc.name,
-                    'partner_id': sc.partner_id.id if sc.partner_id else False,
-                    'partner_name': sc.partner_id.name if sc.partner_id else '',
-                    'priority': sc.priority,
-                    'status': sc.status,
-                    'is_sla_breached': bool(sc.is_sla_breached),
-                    'sla_deadline': sc.sla_deadline.isoformat() if sc.sla_deadline else None,
-                    'assignee_name': sc.assignee_id.name if sc.assignee_id else '',
-                })
-
-        pending_signatures = 0
         signatures_data = []
-        SigReq = self.env['polo.signature.request']
-        if SigReq.has_access('read'):
-            sig_req_base = [('company_id', '=', company.id), ('active', '=', True)]
-            pending_signatures = SigReq.search_count(
-                sig_req_base + [('status', 'in', ('draft', 'sent', 'viewed'))]
-            )
-            for sr in SigReq.search(sig_req_base, order='create_date desc, id desc', limit=12):
-                signatures_data.append({
-                    'id': sr.id,
-                    'name': sr.name,
-                    'partner_id': sr.partner_id.id if sr.partner_id else False,
-                    'partner_name': sr.partner_id.name if sr.partner_id else '',
-                    'provider': sr.provider,
-                    'status': sr.status,
-                    'signer_count': len(sr.signer_ids.filtered('active')),
-                    'sent_at': sr.sent_at.isoformat() if sr.sent_at else None,
-                    'expires_at': sr.expires_at.isoformat() if sr.expires_at else None,
-                })
+        if 'engagement' in active_tabs:
+            if can['polo.cs.subscription']:
+                cr.execute(
+                    """
+                    SELECT s.id, s.partner_id, COALESCE(p.name, ''), s.plan_name, s.arr_micros,
+                           s.seats, s.renewal_date, s.status, COALESCE(up.name, ''), s.auto_renew
+                    FROM polo_cs_subscription s
+                    LEFT JOIN res_partner p ON p.id = s.partner_id
+                    LEFT JOIN res_users u ON u.id = s.owner_id
+                    LEFT JOIN res_partner up ON up.id = u.partner_id
+                    WHERE s.company_id = %s AND s.active = TRUE
+                    ORDER BY s.renewal_date ASC NULLS LAST, s.arr_micros DESC
+                    LIMIT 12
+                    """,
+                    (cid,),
+                )
+                for r in cr.fetchall():
+                    subscriptions_data.append({
+                        'id': r[0],
+                        'partner_id': r[1] or False,
+                        'partner_name': r[2] or '',
+                        'plan_name': r[3],
+                        'arr_micros': int(r[4] or 0),
+                        'seats': int(r[5] or 0),
+                        'renewal_date': r[6].isoformat() if r[6] else None,
+                        'status': r[7],
+                        'owner_name': r[8] or '',
+                        'auto_renew': bool(r[9]),
+                    })
 
-        booking_pages_count = 0
-        BookingPage = self.env['polo.booking.page']
-        if BookingPage.has_access('read'):
-            booking_pages_count = BookingPage.search_count([
-                ('company_id', '=', company.id),
-                ('active', '=', True),
-                ('is_active', '=', True),
-            ])
+            if can['polo.cs.health.score']:
+                cr.execute(
+                    """
+                    SELECT h.id, h.partner_id, COALESCE(p.name, ''), h.score, h.band, h.computed_at
+                    FROM polo_cs_health_score h
+                    LEFT JOIN res_partner p ON p.id = h.partner_id
+                    WHERE h.company_id = %s
+                    ORDER BY h.computed_at DESC, h.id DESC
+                    LIMIT 12
+                    """,
+                    (cid,),
+                )
+                for r in cr.fetchall():
+                    health_scores_data.append({
+                        'id': r[0],
+                        'partner_id': r[1] or False,
+                        'partner_name': r[2] or '',
+                        'score': int(r[3] or 0),
+                        'band': r[4] or 'neutral',
+                        'computed_at': r[5].isoformat() if r[5] else None,
+                    })
 
-        active_workflows = 0
-        Workflow = self.env['polo.workflow']
-        if Workflow.has_access('read'):
-            active_workflows = Workflow.search_count([
-                ('company_id', '=', company.id),
-                ('active', '=', True),
-                ('enabled', '=', True),
-            ])
+            if can['polo.service.case']:
+                cr.execute(
+                    """
+                    SELECT c.id, c.case_number, c.name, c.partner_id, COALESCE(p.name, ''),
+                           c.priority, c.status,
+                           (c.sla_deadline IS NOT NULL AND c.status NOT IN ('resolved', 'closed') AND c.sla_deadline < %s) AS is_sla_breached,
+                           c.sla_deadline, COALESCE(up.name, '')
+                    FROM polo_service_case c
+                    LEFT JOIN res_partner p ON p.id = c.partner_id
+                    LEFT JOIN res_users u ON u.id = c.assignee_id
+                    LEFT JOIN res_partner up ON up.id = u.partner_id
+                    WHERE c.company_id = %s AND c.active = TRUE
+                    ORDER BY c.priority DESC, c.sla_deadline ASC NULLS LAST, c.id DESC
+                    LIMIT 12
+                    """,
+                    (now_dt, cid),
+                )
+                for r in cr.fetchall():
+                    service_cases_data.append({
+                        'id': r[0],
+                        'case_number': r[1],
+                        'name': r[2],
+                        'partner_id': r[3] or False,
+                        'partner_name': r[4] or '',
+                        'priority': r[5],
+                        'status': r[6],
+                        'is_sla_breached': bool(r[7]),
+                        'sla_deadline': r[8].isoformat() if r[8] else None,
+                        'assignee_name': r[9] or '',
+                    })
 
-        webhooks_count = 0
-        WebhookSub = self.env['polo.webhook.subscription']
-        if WebhookSub.has_access('read'):
-            webhooks_count = WebhookSub.search_count([
-                ('company_id', '=', company.id),
-                ('active', '=', True),
-                ('enabled', '=', True),
-            ])
+            if can['polo.signature.request']:
+                cr.execute(
+                    """
+                    SELECT r.id, r.name, r.partner_id, COALESCE(p.name, ''), r.provider, r.status,
+                           (SELECT COUNT(*) FROM polo_signature_signer sg
+                            WHERE sg.request_id = r.id AND sg.active = TRUE),
+                           r.sent_at, r.expires_at
+                    FROM polo_signature_request r
+                    LEFT JOIN res_partner p ON p.id = r.partner_id
+                    WHERE r.company_id = %s AND r.active = TRUE
+                    ORDER BY r.create_date DESC, r.id DESC
+                    LIMIT 12
+                    """,
+                    (cid,),
+                )
+                for r in cr.fetchall():
+                    signatures_data.append({
+                        'id': r[0],
+                        'name': r[1],
+                        'partner_id': r[2] or False,
+                        'partner_name': r[3] or '',
+                        'provider': r[4],
+                        'status': r[5],
+                        'signer_count': int(r[6] or 0),
+                        'sent_at': r[7].isoformat() if r[7] else None,
+                        'expires_at': r[8].isoformat() if r[8] else None,
+                    })
 
-        # MemOS Traces
-        memos_traces_count = 0
-        MemosTrace = self.env['polo.memos.trace']
-        if MemosTrace.has_access('read'):
-            memos_traces_count = MemosTrace.search_count([
-                ('company_id', '=', company.id),
-                ('hindsight_sync_state', '!=', 'erased_gdpr'),
-            ])
-
-        # Audit Log Count (only if caller has read access)
-        audit_events_count = 0
-        AuditLog = self.env['polo.audit.log']
-        if AuditLog.has_access('read'):
-            audit_events_count = AuditLog.search_count([('company_id', '=', company.id)])
-
-        # SERUM Status, Multi-Agent Crews & EU AI Act Invocation Ledger
+        # SERUM latest published (1 SQL)
         latest_published = None
-        published_count = 0
-        SerumCfg = self.env['polo.serum.config.version']
-        if SerumCfg.has_access('read'):
-            pub_domain = [('company_id', '=', company.id), ('status', '=', 'published')]
-            published_count = SerumCfg.search_count(pub_domain)
-            latest_rec = SerumCfg.search(pub_domain, order='published_at desc, version_number desc, id desc', limit=1)
-            if latest_rec:
+        if can['polo.serum.config.version'] and ('serum' in active_tabs or 'overview' in active_tabs):
+            cr.execute(
+                """
+                SELECT id, environment, config_key, policy_name, version_number, published_at
+                FROM polo_serum_config_version
+                WHERE company_id = %s AND status = 'published'
+                ORDER BY published_at DESC NULLS LAST, version_number DESC, id DESC
+                LIMIT 1
+                """,
+                (cid,),
+            )
+            row = cr.fetchone()
+            if row:
                 latest_published = {
-                    'id': latest_rec.id,
-                    'environment': latest_rec.environment,
-                    'config_key': latest_rec.config_key,
-                    'policy_name': latest_rec.policy_name,
-                    'version_number': latest_rec.version_number,
-                    'published_at': latest_rec.published_at.isoformat() if latest_rec.published_at else None,
+                    'id': row[0],
+                    'environment': row[1],
+                    'config_key': row[2],
+                    'policy_name': row[3],
+                    'version_number': row[4],
+                    'published_at': row[5].isoformat() if row[5] else None,
                 }
-
-        crews_count = 0
-        Crew = self.env['polo.crew']
-        if Crew.has_access('read'):
-            crews_count = Crew.search_count([('company_id', '=', company.id), ('active', '=', True)])
-
-        crew_runs_count = 0
-        CrewRun = self.env['polo.crew.run']
-        if CrewRun.has_access('read'):
-            crew_runs_count = CrewRun.search_count([('company_id', '=', company.id)])
-
-        ai_invocations_count = 0
-        AiInv = self.env['polo.ai.invocation']
-        if AiInv.has_access('read'):
-            ai_invocations_count = AiInv.search_count([('company_id', '=', company.id)])
 
         feature_directory = [
             {
@@ -1561,8 +1836,10 @@ class PoloPresalesEngine(models.AbstractModel):
 
         return {
             'mode': mode,
+            'deployment_mode': deployment_mode,
+            'current_user_id': self.env.user.id,
             'company': {
-                'id': company.id,
+                'id': cid,
                 'name': company.name,
                 'currency_symbol': company.currency_id.symbol or '€',
                 'hindsight_bank_id': bank_id,
@@ -1571,20 +1848,21 @@ class PoloPresalesEngine(models.AbstractModel):
                 'open_opportunities': open_opps_count,
                 'total_value_micros': total_value_micros,
                 'weighted_value_micros': weighted_value_micros,
-                'pending_bid_facts': pending_bid_facts,
-                'pending_kam_drafts': pending_kam_drafts,
-                'active_kam_initiatives': active_kam_initiatives,
-                'memos_traces': memos_traces_count,
-                'audit_events': audit_events_count,
-                'global_accounts_count': global_accounts_count,
-                'key_accounts_count': key_accounts_count,
-                'active_contracts_count': active_contracts_count,
-                'upcoming_qbr_count': upcoming_qbr_count,
-                'open_buying_signals': open_buying_signals,
-                'open_service_cases': open_service_cases,
-                'active_subscriptions': active_subscriptions,
-                'pending_signatures': pending_signatures,
-                'active_workflows': active_workflows,
+                'pending_bid_facts': counts['pending_bid_facts'],
+                'pending_kam_drafts': counts['pending_kam_drafts'],
+                'active_kam_initiatives': counts['active_kam_initiatives'],
+                'memos_traces': counts['memos_traces_count'],
+                'audit_events': counts['audit_events_count'],
+                'global_accounts_count': counts['global_accounts_count'],
+                'key_accounts_count': counts['key_accounts_count'],
+                'active_contracts_count': counts['active_contracts_count'],
+                'upcoming_qbr_count': counts['upcoming_qbr_count'],
+                'open_buying_signals': counts['open_buying_signals'],
+                'open_service_cases': counts['open_service_cases'],
+                'active_subscriptions': counts['active_subscriptions'],
+                'pending_signatures': counts['pending_signatures'],
+                'active_workflows': counts['active_workflows'],
+                'pending_approvals': counts['pending_approvals_count'],
             },
             'stages': stages_data,
             'opportunities': opportunities_data,
@@ -1596,34 +1874,34 @@ class PoloPresalesEngine(models.AbstractModel):
                 'governance_meetings': gam_meetings_data,
                 'cross_sell': gam_cross_sell_data,
                 'buying_signals': gam_signals_data,
-                'sales_toolkits_count': sales_toolkits_count,
+                'sales_toolkits_count': counts['sales_toolkits_count'],
             },
             'kam': {
                 'key_accounts': key_accounts_data,
                 'initiatives': kam_initiatives_data,
                 'drafts': kam_drafts_data,
                 'handoffs': kam_handoffs_data,
-                'prospections_count': kam_prospections_count,
-                'consultants_count': kam_consultants_count,
+                'prospections_count': counts['kam_prospections_count'],
+                'consultants_count': counts['kam_consultants_count'],
             },
             'engagement': {
                 'subscriptions': subscriptions_data,
                 'health_scores': health_scores_data,
                 'service_cases': service_cases_data,
                 'signatures': signatures_data,
-                'booking_pages_count': booking_pages_count,
-                'workflows_count': active_workflows,
-                'webhooks_count': webhooks_count,
+                'booking_pages_count': counts['booking_pages_count'],
+                'workflows_count': counts['active_workflows'],
+                'webhooks_count': counts['webhooks_count'],
             },
             'serum_status': {
                 'latest_published_version': latest_published,
-                'published_count': published_count,
+                'published_count': counts['published_count'],
                 'mcp_enabled': mcp_enabled,
                 'mcp_endpoint': '/polo/mcp',
                 'mcp_tool_count': len(MCP_TOOL_SCOPES),
-                'crews_count': crews_count,
-                'crew_runs_count': crew_runs_count,
-                'ai_invocations_count': ai_invocations_count,
+                'crews_count': counts['crews_count'],
+                'crew_runs_count': counts['crew_runs_count'],
+                'ai_invocations_count': counts['ai_invocations_count'],
             },
             'integrations': {
                 'hindsight_configured': hindsight_configured,
@@ -1688,4 +1966,157 @@ class PoloPresalesEngine(models.AbstractModel):
             'ok': True,
             'draft_id': draft.id,
             'status': draft.status,
+        }
+
+    # ─── 5. Bank Governance Cockpit RPCs (4-Eyes, Audit Chain, Posture) ─────
+
+    @api.model
+    def get_approval_queue(self, status=None, limit=50):
+        """Return company-scoped 4-Eyes Maker-Checker approval requests for the cockpit."""
+        company = self.env.company
+        set_rls_company(self.env, company.id)
+        Req = self.env['polo.approval.request']
+        if not Req.has_access('read'):
+            return {'items': [], 'requests': [], 'count': 0, 'current_user_id': self.env.user.id}
+        domain = [('company_id', '=', company.id)]
+        if status:
+            domain.append(('status', '=', str(status).strip()))
+        recs = Req.search(domain, order='create_date desc, id desc', limit=max(1, min(int(limit or 50), 200)))
+        items = [
+            {
+                'id': r.id,
+                'legacy_uuid': r.legacy_uuid,
+                'action_type': r.action_type,
+                'target_model': r.target_model,
+                'target_res_id': r.target_res_id,
+                'payload_sha256': r.payload_sha256,
+                'maker_user_id': r.maker_user_id.id if r.maker_user_id else False,
+                'maker_name': r.maker_user_id.name if r.maker_user_id else '',
+                'checker_user_id': r.checker_user_id.id if r.checker_user_id else False,
+                'checker_name': r.checker_user_id.name if r.checker_user_id else '',
+                'status': r.status,
+                'reason': r.reason or '',
+                'decision_note': r.decision_note or '',
+                'expires_at': r.expires_at.isoformat() if r.expires_at else None,
+                'created_at': r.create_date.isoformat() if r.create_date else None,
+                'can_approve': bool(
+                    r.status == 'pending'
+                    and r.maker_user_id.id != self.env.user.id
+                ),
+            }
+            for r in recs
+        ]
+        return {
+            'items': items,
+            'requests': items,
+            'count': len(items),
+            'current_user_id': self.env.user.id,
+        }
+
+    @api.model
+    def submit_approval_request(
+        self,
+        action_type,
+        target_model=None,
+        target_res_id=0,
+        payload=None,
+        reason='',
+        summary='',
+    ):
+        """Submit a frozen 4-Eyes Maker approval request from the cockpit."""
+        merged_payload = dict(payload) if isinstance(payload, dict) else {}
+        if summary and 'summary' not in merged_payload:
+            merged_payload['summary'] = str(summary).strip()
+        rec = self.env['polo.approval.request'].submit_request(
+            action_type=action_type,
+            target_model=(target_model or 'polo.approval.request'),
+            target_res_id=target_res_id,
+            payload=merged_payload,
+            reason=reason or '',
+        )
+        return {
+            'ok': True,
+            'id': rec.id,
+            'legacy_uuid': rec.legacy_uuid,
+            'status': rec.status,
+            'payload_sha256': rec.payload_sha256,
+        }
+
+    @api.model
+    def decide_approval_request(
+        self,
+        request_id,
+        decision,
+        note='',
+        reason='',
+        expected_payload_sha256=None,
+    ):
+        """Approve, reject, or cancel a 4-Eyes approval request from the cockpit."""
+        rec = self.env['polo.approval.request'].browse(int(request_id)).exists()
+        if not rec:
+            raise ValidationError('4-Eyes approval request not found.')
+        dec = str(decision or '').strip().lower()
+        final_note = (note or reason or '').strip()
+        if dec == 'approve':
+            rec.action_approve(
+                decision_note=final_note,
+                expected_payload_sha256=expected_payload_sha256,
+            )
+        elif dec == 'reject':
+            rec.action_reject(decision_note=final_note)
+        elif dec == 'cancel':
+            rec.action_cancel()
+        else:
+            raise ValidationError("decision must be 'approve', 'reject', or 'cancel'.")
+        return {
+            'ok': True,
+            'id': rec.id,
+            'status': rec.status,
+            'checker_user_id': rec.checker_user_id.id if rec.checker_user_id else False,
+        }
+
+    @api.model
+    def verify_audit_chain(self, company_id=None):
+        """Cryptographically verify the company's SHA-256 hash-chained WORM audit log."""
+        return self.env['polo.audit.log'].verify_audit_chain(company_id=company_id or self.env.company.id)
+
+    @api.model
+    def get_system_posture(self):
+        """Return live enterprise security & deployment posture for the cockpit badge/drawer."""
+        company = self.env.company
+        set_rls_company(self.env, company.id)
+        settings = self.env['polo.org.settings'].sudo().search(
+            [('company_id', '=', company.id)], limit=1
+        )
+        active_key = self.env['polo.tenant.key'].sudo().search(
+            [('company_id', '=', company.id), ('state', '=', 'active')], limit=1
+        )
+        self.env.cr.execute(
+            'SELECT last_seq, last_hash FROM polo_audit_chain_head WHERE company_id = %s',
+            (company.id,),
+        )
+        head = self.env.cr.fetchone()
+        self.env.cr.execute(
+            'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user'
+        )
+        role_row = self.env.cr.fetchone() or (False, False)
+        dep_mode = get_deployment_mode(self.env)
+        rls_enforced = bool(not role_row[0] and not role_row[1])
+        return {
+            'company_id': company.id,
+            'company_uuid': company.legacy_uuid,
+            'company_name': company.name,
+            'current_user_id': self.env.user.id,
+            'deployment_mode': dep_mode,
+            'rls_enforced': rls_enforced,
+            'external_egress_blocked': dep_mode == 'onprem_airgapped',
+            'encryption_version': 'enc:v2',
+            'require_dual_control': bool(settings.require_dual_control) if settings else False,
+            'dual_control_threshold_micros': int(settings.dual_control_threshold_micros) if settings else 500_000_000_000,
+            'ai_cost_cap_daily_micros': int(settings.ai_cost_cap_daily_micros) if settings else 50_000_000,
+            'active_tenant_key_kid': active_key.kid if active_key else None,
+            'audit_chain_head_seq': int(head[0]) if head else 0,
+            'audit_chain_head_hash': (head[1] or '').strip() if head else '0' * 64,
+            'pg_user_is_superuser': bool(role_row[0]),
+            'pg_user_bypass_rls': bool(role_row[1]),
         }

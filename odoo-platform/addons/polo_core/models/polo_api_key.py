@@ -6,7 +6,12 @@ import secrets
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
+from .mixins import assert_human_actor, set_rls_company
 from .polo_rbac import CANONICAL_PERMISSION_SET
+
+# Unforgeable in-process sentinel replacing the attacker-controllable
+# 'polo_api_key_mint_verified' RPC context key (closes BANK-12 bypass!).
+_API_KEY_MINT_TOKEN = object()
 
 # Valid non-permission MCP & functional scopes — explicitly includes 'kam' (SEC-01 fix!).
 MCP_BASE_SCOPES = frozenset({'mcp', 'read', 'write', 'kam'})
@@ -27,7 +32,7 @@ def hash_api_key(raw_key):
 
 class PoloApiKey(models.Model):
     _name = 'polo.api.key'
-    _description = 'Polo API Key (SEC-01 Hardened Admin + Human-Only + Scope Subset)'
+    _description = 'Polo API Key (SEC-01 Hardened Admin + Human-Only + 4-Eyes + Scope Subset)'
     _inherit = ['polo.legacy.uuid.mixin', 'polo.soft.delete.mixin']
     _order = 'create_date desc, id desc'
 
@@ -70,6 +75,17 @@ class PoloApiKey(models.Model):
         ),
     ]
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_polo_api_key_verify_active
+                ON polo_api_key (hashed_key)
+                INCLUDE (id, company_id, legacy_uuid, name, key_prefix, scopes_json, expires_at)
+                WHERE active = TRUE AND revoked_at IS NULL;
+            """
+        )
+
     def get_scopes(self):
         self.ensure_one()
         try:
@@ -81,15 +97,11 @@ class PoloApiKey(models.Model):
     @api.model
     def _assert_human_admin_actor(self):
         """SEC-01: Strictly enforce Polo Admin group + human actor (forbid API-key self-minting)."""
-        if (
-            self.env.context.get('polo_actor_type') == 'api'
-            or self.env.context.get('polo_api_key_id')
-            or self.env.user._is_public()
-        ):
-            raise AccessError(
-                'API keys can only be minted or revoked by an authenticated human administrator.'
-            )
-        if not self.env.user.has_group('polo_core.group_polo_admin'):
+        user = assert_human_actor(
+            self.env,
+            'API keys can only be minted or revoked by an authenticated human administrator.',
+        )
+        if not user.has_group('polo_core.group_polo_admin'):
             raise AccessError(
                 'Only Polo Administrators (polo_core.group_polo_admin) may mint or revoke API keys.'
             )
@@ -124,20 +136,29 @@ class PoloApiKey(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        # Block direct ORM bypass unless invoked via mint_key() or ETL superuser mode.
-        if not self.env.context.get('polo_api_key_mint_verified') and not (
-            self.env.su and self.env.context.get('polo_etl_mode')
-        ):
+        # Strictly verify in-process sentinel token (blocks RPC context flag forgery!).
+        is_verified_mint = self.env.context.get('_polo_api_key_token') is _API_KEY_MINT_TOKEN
+        is_etl_su = self.env.su and bool(self.env.context.get('polo_etl_mode'))
+        if not is_verified_mint and not is_etl_su:
             self._assert_human_admin_actor()
             for vals in vals_list:
                 raw_scopes = vals.get('scopes_json', '[]')
                 parsed = json.loads(raw_scopes) if isinstance(raw_scopes, str) else raw_scopes
                 self._validate_and_check_scope_subset(parsed)
+                cid = vals.get('company_id') or self.env.company.id
+                settings = self.env['polo.org.settings'].sudo().search(
+                    [('company_id', '=', cid)], limit=1
+                )
+                if settings and settings.require_dual_control:
+                    raise AccessError(
+                        '4-Eyes dual control is enabled for this company: '
+                        'use mint_key() with an approved polo.approval.request.'
+                    )
         return super().create(vals_list)
 
     @api.model
-    def mint_key(self, name, scopes, expires_at=None, company_id=None):
-        """Mint a new API key enforcing SEC-01 (Admin + human actor + scope subset + 'kam')."""
+    def mint_key(self, name, scopes, expires_at=None, company_id=None, approval_request_id=None):
+        """Mint a new API key enforcing SEC-01 (Admin + human actor + scope subset + optional 4-eyes)."""
         if not name or not str(name).strip():
             raise ValidationError('API key name is required.')
 
@@ -156,13 +177,36 @@ class PoloApiKey(models.Model):
             and target_company != self.env.user.company_id
         ):
             raise AccessError('Cross-tenant API key minting is prohibited.')
+
+        set_rls_company(self.env, target_company.id)
         normalized_scopes = self._validate_and_check_scope_subset(scopes, company=target_company)
+
+        settings = self.env['polo.org.settings'].sudo().search(
+            [('company_id', '=', target_company.id)], limit=1
+        )
+        if settings and settings.require_dual_control and not self.env.su:
+            if not approval_request_id:
+                raise AccessError(
+                    '4-Eyes Maker-Checker dual control is enabled: an approved polo.approval.request '
+                    "(action_type='api_key.mint') is required to mint API keys."
+                )
+            req = self.env['polo.approval.request'].browse(int(approval_request_id)).exists()
+            if not req:
+                raise ValidationError('Specified 4-Eyes approval request was not found.')
+            req.consume_for_execution(
+                expected_action_type='api_key.mint',
+                expected_company_id=target_company.id,
+                expected_payload={
+                    'name': str(name).strip(),
+                    'scopes': sorted(normalized_scopes),
+                },
+            )
 
         raw_key = f'polo_live_{secrets.token_hex(32)}'
         key_prefix = raw_key[:18]
         hashed = hash_api_key(raw_key)
 
-        record = self.with_context(polo_api_key_mint_verified=True).create({
+        record = self.with_context(_polo_api_key_token=_API_KEY_MINT_TOKEN).create({
             'company_id': target_company.id,
             'name': str(name).strip(),
             'key_prefix': key_prefix,
@@ -184,6 +228,7 @@ class PoloApiKey(models.Model):
                 'key_prefix': key_prefix,
                 'scopes': normalized_scopes,
                 'expires_at': str(expires_at) if expires_at else None,
+                'approval_request_id': int(approval_request_id) if approval_request_id else None,
             },
         )
 
@@ -199,6 +244,7 @@ class PoloApiKey(models.Model):
         }
 
     def action_revoke(self):
+        """1-Eye emergency containment brake: immediately revokes API key with audit entry."""
         self._assert_human_admin_actor()
         now = fields.Datetime.now()
         for rec in self:
@@ -216,7 +262,7 @@ class PoloApiKey(models.Model):
 
     @api.model
     def verify_key(self, raw_key):
-        """Verify raw API key by SHA-256 digest; returns metadata dict or None."""
+        """Verify raw API key by SHA-256 digest with >=5m debounced SQL last_used_at update."""
         if not raw_key or not isinstance(raw_key, str):
             return None
         digest = hash_api_key(raw_key.strip())
@@ -230,7 +276,20 @@ class PoloApiKey(models.Model):
         now = fields.Datetime.now()
         if key_rec.expires_at and key_rec.expires_at <= now:
             return None
-        key_rec.sudo().write({'last_used_at': now})
+
+        # Atomic conditional SQL debounce (eliminates per-request row-lock contention & WAL bloat!)
+        self.env.cr.execute(
+            """
+            UPDATE polo_api_key
+               SET last_used_at = NOW() AT TIME ZONE 'UTC'
+             WHERE id = %s
+               AND (
+                   last_used_at IS NULL
+                   OR last_used_at < (NOW() AT TIME ZONE 'UTC') - INTERVAL '5 minutes'
+               )
+            """,
+            (key_rec.id,),
+        )
         return {
             'id': key_rec.id,
             'legacy_uuid': key_rec.legacy_uuid,

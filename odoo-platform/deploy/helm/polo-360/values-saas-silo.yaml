@@ -1,0 +1,24 @@
+# SaaS Dedicated Bank Silo Preset — Dedicated Namespace, Dedicated DB Instance, Dedicated BYOK KMS
+global:
+  deploymentMode: saas_silo
+  rlsEnabled: true
+  requireDualControl: true
+  allowNonEuLlm: false
+
+networkPolicy:
+  enabled: true
+  defaultDenyAll: true
+  blockPublicEgress: false
+
+pgbouncer:
+  enabled: true
+  txPool:
+    replicas: 2
+    defaultPoolSize: 30
+
+odoo:
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6

@@ -80,6 +80,24 @@ class PoloContractAgreement(models.Model):
         ),
     ]
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_polo_contract_co_partner_status
+                ON polo_contract_agreement (company_id, partner_id, status)
+                WHERE active = TRUE;
+            """
+        )
+
+    @api.constrains('partner_id')
+    def _check_partner_is_company(self):
+        for rec in self:
+            if rec.partner_id and not rec.partner_id.is_company:
+                raise ValidationError(
+                    'Contract agreements must reference a company account (is_company=True), not an individual contact.'
+                )
+
     @api.constrains('global_rebate_bps')
     def _check_global_rebate_bps(self):
         for rec in self:

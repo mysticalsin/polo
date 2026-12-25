@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -301,14 +302,25 @@ func (g *Gateway) handleProposals(w http.ResponseWriter, r *http.Request) {
 			vals["workspace_id"] = resolved
 		}
 	} else if widNum, ok := bodyInt64(body, "workspace_id"); ok && widNum > 0 {
-		vals["workspace_id"] = int(widNum)
+		// Always verify tenant ownership via ResolveIDByUUID (never bind raw foreign int FKs!)
+		if resolved, err := g.Odoo.ResolveIDByUUID(r.Context(), actor.CompanyID, "polo.bid.workspace", strconv.FormatInt(widNum, 10)); err == nil {
+			vals["workspace_id"] = resolved
+		} else {
+			writeError(w, http.StatusForbidden, "tenant_fk_denied", "workspace_id does not belong to caller tenant")
+			return
+		}
 	}
 	if lid := firstNonEmptyString(body, "opportunityId", "leadId", "lead_id"); lid != "" {
 		if resolved, err := g.Odoo.ResolveIDByUUID(r.Context(), actor.CompanyID, "crm.lead", lid); err == nil {
 			vals["lead_id"] = resolved
 		}
 	} else if lidNum, ok := bodyInt64(body, "lead_id"); ok && lidNum > 0 {
-		vals["lead_id"] = int(lidNum)
+		if resolved, err := g.Odoo.ResolveIDByUUID(r.Context(), actor.CompanyID, "crm.lead", strconv.FormatInt(lidNum, 10)); err == nil {
+			vals["lead_id"] = resolved
+		} else {
+			writeError(w, http.StatusForbidden, "tenant_fk_denied", "lead_id does not belong to caller tenant")
+			return
+		}
 	}
 	if v := firstNonEmptyString(body, "version"); v != "" {
 		vals["version"] = v
@@ -360,7 +372,12 @@ func (g *Gateway) handleReferences(w http.ResponseWriter, r *http.Request) {
 			vals["partner_id"] = resolved
 		}
 	} else if pidNum, ok := bodyInt64(body, "partner_id"); ok && pidNum > 0 {
-		vals["partner_id"] = int(pidNum)
+		if resolved, err := g.Odoo.ResolveIDByUUID(r.Context(), actor.CompanyID, "res.partner", strconv.FormatInt(pidNum, 10)); err == nil {
+			vals["partner_id"] = resolved
+		} else {
+			writeError(w, http.StatusForbidden, "tenant_fk_denied", "partner_id does not belong to caller tenant")
+			return
+		}
 	}
 	if v := firstNonEmptyString(body, "description"); v != "" {
 		vals["description"] = v
@@ -415,10 +432,40 @@ func (g *Gateway) handleProxyToPoloAI(targetPath string) http.HandlerFunc {
 	}
 }
 
+// sanitizePoloAIPayload closes BANK-05 & BANK-10: pins org_id to verified caller tenant
+// and strips untrusted client overrides (credentials, base_url, serum_policy, daily_cost_cap_micros).
+func sanitizePoloAIPayload(rawBody []byte, verifiedOrgID string) ([]byte, error) {
+	if len(bytes.TrimSpace(rawBody)) == 0 {
+		return json.Marshal(map[string]any{"org_id": verifiedOrgID})
+	}
+	var payload map[string]any
+	dec := json.NewDecoder(bytes.NewReader(rawBody))
+	dec.UseNumber()
+	if err := dec.Decode(&payload); err != nil || payload == nil {
+		return nil, errors.New("JSON object body is required")
+	}
+	for _, forbidden := range []string{
+		"orgId", "org_id", "companyId", "company_id",
+		"credentials", "base_url", "baseUrl",
+		"serum_policy", "serumPolicy",
+		"daily_cost_cap_micros", "dailyCostCapMicros",
+		"approval_confirmed", "approvalConfirmed",
+	} {
+		delete(payload, forbidden)
+	}
+	payload["org_id"] = verifiedOrgID
+	return json.Marshal(payload)
+}
+
 func (g *Gateway) proxyToPoloAI(w http.ResponseWriter, r *http.Request, targetPath string) {
 	actor, _ := auth.FromContext(r.Context())
 	if strings.TrimSpace(g.Config.PoloAIURL) == "" {
 		writeError(w, http.StatusServiceUnavailable, "polo_ai_unavailable", "POLO_AI_URL not configured")
+		return
+	}
+	if !g.checkTenantAICostQuota(r.Context(), actor.CompanyID) {
+		w.Header().Set("Retry-After", "3600")
+		writeError(w, http.StatusTooManyRequests, "ai_cost_cap_exceeded", "Tenant daily AI cost cap (ai_cost_cap_daily_micros) exceeded")
 		return
 	}
 	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
@@ -426,17 +473,28 @@ func (g *Gateway) proxyToPoloAI(w http.ResponseWriter, r *http.Request, targetPa
 		writeError(w, http.StatusBadRequest, "read_error", "Failed to read request body")
 		return
 	}
+	verifiedOrgID := actorMemoryOrgID(actor)
+	if verifiedOrgID == "" {
+		writeError(w, http.StatusForbidden, "tenant_scope_missing", "Verified tenant org_id is required")
+		return
+	}
+	safeBody, err := sanitizePoloAIPayload(rawBody, verifiedOrgID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+
 	baseURL := strings.TrimRight(g.Config.PoloAIURL, "/")
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, baseURL+targetPath, bytes.NewReader(rawBody))
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, baseURL+targetPath, bytes.NewReader(safeBody))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "proxy_error", err.Error())
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Polo-Company-Id", stringOrDefault(actor.CompanyUUID, strconv.Itoa(actor.CompanyID)))
+	req.Header.Set("X-Polo-Company-Id", verifiedOrgID)
 	req.Header.Set("X-Polo-User-Id", actor.UserID)
 	// BLOCKER 2: Sign EVERY outbound HTTP request to polo-ai with canonical S2S HMAC!
-	if err := odoo.SignS2SRequest(req, g.Config.PoloS2SSecret, rawBody); err != nil {
+	if err := odoo.SignS2SRequest(req, g.Config.PoloS2SSecret, safeBody); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "s2s_secret_missing", err.Error())
 		return
 	}
@@ -463,45 +521,53 @@ func (g *Gateway) handleKAMWorkspace(w http.ResponseWriter, r *http.Request) {
 	if actor.AllowedCountries != nil {
 		accDomain = append(accDomain, []any{"country_code", "in", actor.AllowedCountries})
 	}
-	accounts, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "res.partner", accDomain, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "name", "account_tier", "top_account_rank", "kam_status", "kam_owner_model", "director_sponsor_id", "country_code"},
-		Limit:  100,
-	})
-	if err != nil {
-		writeOdooError(w, err)
-		return
-	}
-	initiatives, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.kam.initiative", nil, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "title", "partner_id", "stage", "estimated_value_micros", "owner_id", "converted_lead_id", "write_date"},
-		Limit:  100,
-	})
-	if err != nil {
-		writeOdooError(w, err)
-		return
-	}
-	drafts, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.kam.session.draft", nil, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "partner_id", "session_id", "status", "source", "note_draft_json", "task_drafts_json", "initiative_drafts_json", "create_date"},
-		Limit:  100,
-	})
-	if err != nil {
-		writeOdooError(w, err)
-		return
-	}
-	handoffs, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.kam.handoff", nil, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "partner_id", "initiative_id", "lead_id", "status", "external_ref", "export_payload_json", "exported_at", "write_date"},
-		Limit:  100,
-	})
-	if err != nil {
-		writeOdooError(w, err)
-		return
-	}
-	prospections, err := g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.kam.prospection", nil, odoo.SearchOptions{
-		Fields: []string{"id", "legacy_uuid", "partner_id", "source", "external_id", "notes", "action_type", "occurred_at"},
-		Limit:  100,
-	})
-	if err != nil {
-		writeOdooError(w, err)
-		return
+	var (
+		accounts, initiatives, drafts, handoffs, prospections []map[string]any
+		errAcc, errInit, errDraft, errHandoff, errProsp       error
+	)
+	var wg sync.WaitGroup
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		accounts, errAcc = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "res.partner", accDomain, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid", "name", "account_tier", "top_account_rank", "kam_status", "kam_owner_model", "director_sponsor_id", "country_code"},
+			Limit:  100,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		initiatives, errInit = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.kam.initiative", nil, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid", "title", "partner_id", "stage", "estimated_value_micros", "owner_id", "converted_lead_id", "write_date"},
+			Limit:  100,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		drafts, errDraft = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.kam.session.draft", nil, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid", "partner_id", "session_id", "status", "source", "note_draft_json", "task_drafts_json", "initiative_drafts_json", "create_date"},
+			Limit:  100,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		handoffs, errHandoff = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.kam.handoff", nil, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid", "partner_id", "initiative_id", "lead_id", "status", "external_ref", "export_payload_json", "exported_at", "write_date"},
+			Limit:  100,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		prospections, errProsp = g.Odoo.SearchRead(r.Context(), actor.CompanyID, "polo.kam.prospection", nil, odoo.SearchOptions{
+			Fields: []string{"id", "legacy_uuid", "partner_id", "source", "external_id", "notes", "action_type", "occurred_at"},
+			Limit:  100,
+		})
+	}()
+	wg.Wait()
+	for _, err := range []error{errAcc, errInit, errDraft, errHandoff, errProsp} {
+		if err != nil {
+			writeOdooError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"accounts":     accounts,

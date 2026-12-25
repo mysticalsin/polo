@@ -114,15 +114,11 @@ class PoloKamSessionDraft(models.Model):
 
     def _assert_human_kam_reviewer(self):
         """Strictly forbid non-human/API/MCP actors from approving or rejecting KAM drafts."""
-        if (
-            self.env.context.get('polo_actor_type') == 'api'
-            or self.env.context.get('polo_api_key_id')
-            or self.env.context.get('polo_mcp_session_id')
-            or self.env.user._is_public()
-        ):
-            raise AccessError(
-                'KAM draft approval is strictly human-only; API keys and MCP agents cannot self-approve drafts.'
-            )
+        from odoo.addons.polo_core.models.mixins import assert_human_actor
+        assert_human_actor(
+            self.env,
+            'KAM draft approval is strictly human-only; API keys and MCP agents cannot self-approve drafts.',
+        )
         if not (
             self.env.su
             or self.env.user.has_group('polo_core.group_polo_kam')

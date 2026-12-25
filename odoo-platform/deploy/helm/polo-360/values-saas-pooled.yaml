@@ -1,0 +1,32 @@
+# SaaS Multi-Tenant Pooled Preset — PostgreSQL FORCE RLS + Shared Compute + Fair-Share Quotas
+global:
+  deploymentMode: saas_pooled
+  rlsEnabled: true
+  requireDualControl: true
+  allowNonEuLlm: false
+
+networkPolicy:
+  enabled: true
+  defaultDenyAll: true
+  blockPublicEgress: false
+
+pgbouncer:
+  enabled: true
+  txPool:
+    replicas: 3
+    defaultPoolSize: 50
+    maxClientConn: 1500
+
+odoo:
+  replicas: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 16
+
+gateway:
+  replicas: 3
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 20

@@ -1,11 +1,16 @@
 from datetime import timedelta
 import hashlib
+import json
 import os
 import secrets
 from urllib.parse import urlparse
 
+from markupsafe import escape
+
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
+
+from odoo.addons.polo_core.models.mixins import set_rls_company
 
 
 class PoloSignatureRequest(models.Model):
@@ -110,6 +115,19 @@ class PoloSignatureRequest(models.Model):
             'Legacy UUID must be unique per company.',
         ),
     ]
+
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_polo_sig_req_access_token
+                ON polo_signature_request (access_token)
+                WHERE access_token IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_polo_sig_req_co_status_sent
+                ON polo_signature_request (company_id, status, sent_at)
+                WHERE active = TRUE AND status IN ('sent', 'viewed');
+            """
+        )
 
     @api.model
     def _default_docusign_auth_host(self):
@@ -243,54 +261,68 @@ class PoloSignatureRequest(models.Model):
             'request_id': self.id,
             'event_type': 'voided',
             'occurred_at': now,
-            'payload_json': f'{{"reason": "{reason}"}}',
+            'payload_json': json.dumps({'reason': str(reason or '')}, sort_keys=True),
         })
         return True
 
     @api.model
     def cron_send_signature_reminders(self, reminder_after_days=3):
-        """Send real mail.mail reminders for sent envelopes older than reminder_after_days."""
+        """Per-company RLS-safe batched mail.mail reminders with HTML escaping."""
         now = fields.Datetime.now()
         cutoff = now - timedelta(days=int(reminder_after_days))
-        pending_requests = self.sudo().search([
-            ('status', 'in', ['sent', 'viewed']),
-            ('sent_at', '<=', cutoff),
-            '|',
-            ('expires_at', '=', False),
-            ('expires_at', '>', now),
-            '|',
-            ('last_reminder_at', '=', False),
-            ('last_reminder_at', '<=', cutoff),
-        ])
+        companies = self.env['res.company'].sudo().search([])
         sent_mail_count = 0
-        for req in pending_requests:
-            unsigned_signers = req.signer_ids.filtered(lambda s: s.status in ('pending', 'viewed'))
-            if not unsigned_signers:
-                continue
-            mail_from = req.company_id.email or 'noreply@polo.local'
-            for signer in unsigned_signers:
-                self.env['mail.mail'].sudo().create({
-                    'subject': f'Reminder: Signature Pending for {req.name}',
-                    'email_to': signer.email,
-                    'email_from': mail_from,
-                    'body_html': (
-                        f'<p>Hello {signer.name},</p>'
-                        f'<p>This is a friendly reminder that <strong>{req.name}</strong> '
-                        f'is awaiting your signature.</p>'
-                    ),
-                })
-                sent_mail_count += 1
-            req.write({
-                'last_reminder_at': now,
-                'reminder_count': (req.reminder_count or 0) + 1,
-            })
-            self.env['polo.signature.event'].sudo().create({
-                'company_id': req.company_id.id,
-                'request_id': req.id,
-                'event_type': 'reminder_sent',
-                'occurred_at': now,
-                'payload_json': f'{{"reminded_signers": {len(unsigned_signers)}}}',
-            })
+
+        for company in companies:
+            with self.env.cr.savepoint():
+                set_rls_company(self.env, company.id)
+                pending_requests = self.sudo().search([
+                    ('company_id', '=', company.id),
+                    ('status', 'in', ['sent', 'viewed']),
+                    ('sent_at', '<=', cutoff),
+                    '|',
+                    ('expires_at', '=', False),
+                    ('expires_at', '>', now),
+                    '|',
+                    ('last_reminder_at', '=', False),
+                    ('last_reminder_at', '<=', cutoff),
+                ])
+                mail_from = company.email or 'noreply@polo.local'
+                mail_vals = []
+                event_vals = []
+                for req in pending_requests:
+                    unsigned_signers = req.signer_ids.filtered(lambda s: s.status in ('pending', 'viewed'))
+                    if not unsigned_signers:
+                        continue
+                    safe_req_name = str(escape(req.name or ''))
+                    for signer in unsigned_signers:
+                        safe_signer_name = str(escape(signer.name or ''))
+                        mail_vals.append({
+                            'subject': f'Reminder: Signature Pending for {req.name}',
+                            'email_to': signer.email,
+                            'email_from': mail_from,
+                            'body_html': (
+                                f'<p>Hello {safe_signer_name},</p>'
+                                f'<p>This is a friendly reminder that <strong>{safe_req_name}</strong> '
+                                f'is awaiting your signature.</p>'
+                            ),
+                        })
+                        sent_mail_count += 1
+                    req.write({
+                        'last_reminder_at': now,
+                        'reminder_count': (req.reminder_count or 0) + 1,
+                    })
+                    event_vals.append({
+                        'company_id': company.id,
+                        'request_id': req.id,
+                        'event_type': 'reminder_sent',
+                        'occurred_at': now,
+                        'payload_json': json.dumps({'reminded_signers': len(unsigned_signers)}),
+                    })
+                if mail_vals:
+                    self.env['mail.mail'].sudo().create(mail_vals)
+                if event_vals:
+                    self.env['polo.signature.event'].sudo().create(event_vals)
         return sent_mail_count
 
 
@@ -344,7 +376,7 @@ class PoloSignatureEvent(models.Model):
         'polo.signature.request',
         string='Signature Request',
         required=True,
-        ondelete='cascade',
+        ondelete='restrict',
         index=True,
     )
     event_type = fields.Selection(
@@ -381,6 +413,28 @@ class PoloSignatureEvent(models.Model):
             'Legacy UUID must be unique per company.',
         ),
     ]
+
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE OR REPLACE FUNCTION polo_signature_event_immutable_fn()
+            RETURNS TRIGGER AS $$
+            BEGIN
+                RAISE EXCEPTION
+                    'polo_signature_event is strictly append-only; % is prohibited', TG_OP
+                    USING ERRCODE = '42501';
+            END;
+            $$ LANGUAGE plpgsql;
+
+            DROP TRIGGER IF EXISTS polo_signature_event_immutable_trg ON polo_signature_event;
+            CREATE TRIGGER polo_signature_event_immutable_trg
+                BEFORE UPDATE OR DELETE OR TRUNCATE ON polo_signature_event
+                FOR EACH STATEMENT
+                EXECUTE FUNCTION polo_signature_event_immutable_fn();
+            ALTER TABLE polo_signature_event ENABLE ALWAYS TRIGGER polo_signature_event_immutable_trg;
+            """
+        )
 
     def write(self, vals):
         raise AccessError(

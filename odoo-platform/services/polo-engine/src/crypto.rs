@@ -32,11 +32,17 @@ use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub const ENC_PREFIX: &str = "enc:v1:";
+pub const ENC_V2_PREFIX: &str = "enc:v2:";
+pub const DEK_WRAP_PREFIX: &str = "enc:dek:v2:";
 pub const IV_BYTES: usize = 12;
 pub const TAG_BYTES: usize = 16;
 pub const KEY_BYTES: usize = 32;
 pub const PII_HKDF_INFO: &[u8] = b"pii-field-v1";
 pub const CRDT_HKDF_INFO: &[u8] = b"yjs-doc-v1";
+pub const V2_ENC_HKDF_INFO: &[u8] = b"polo-enc-v2";
+pub const V2_HMAC_HKDF_INFO: &[u8] = b"polo-hmac-v2";
+pub const V2_YJS_HKDF_INFO: &[u8] = b"polo-yjs-v2";
+pub const DEK_WRAP_HKDF_INFO: &[u8] = b"polo-dek-wrap-v2";
 
 pub const EMAIL_MASK: &str = "***@***.***";
 pub const PHONE_MASK: &str = "***-***-****";
@@ -73,13 +79,17 @@ pub enum CryptoError {
     MissingEnvVar(String),
     #[error("org_id must not be empty")]
     EmptyOrgId,
+    #[error("invalid key_id: must match ^[a-zA-Z0-9._-]{{1,64}}$")]
+    InvalidKeyId,
+    #[error("invalid AAD component (tenant_id, model, or field must be non-empty and contain no '|')")]
+    InvalidAadComponent,
     #[error("HKDF key derivation failed")]
     HkdfExpansionFailed,
-    #[error("malformed enc:v1 envelope: {0}")]
+    #[error("malformed encrypted envelope: {0}")]
     MalformedEnvelope(&'static str),
     #[error("AES-256-GCM encryption failed")]
     EncryptionFailed,
-    #[error("AES-256-GCM decryption failed (wrong key, org_id, or tampered ciphertext)")]
+    #[error("AES-256-GCM decryption failed (wrong key, tenant/model/field AAD, or tampered ciphertext)")]
     DecryptionFailed,
     #[error("decrypted payload is not valid UTF-8")]
     InvalidUtf8,
@@ -97,6 +107,214 @@ impl fmt::Debug for MasterKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("MasterKey([REDACTED])")
     }
+}
+
+/// Per-tenant 32-byte BYOK Data Encryption Key (DEK). Wiped from memory on drop.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct TenantDek {
+    bytes: [u8; KEY_BYTES],
+}
+
+impl fmt::Debug for TenantDek {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TenantDek([REDACTED])")
+    }
+}
+
+impl TenantDek {
+    /// Generate a fresh 32-byte CSPRNG tenant DEK.
+    pub fn generate() -> Self {
+        let mut bytes = [0u8; KEY_BYTES];
+        OsRng.fill_bytes(&mut bytes);
+        Self { bytes }
+    }
+
+    /// Construct from raw 32-byte key material (fails closed on all-zero).
+    pub fn from_bytes(bytes: [u8; KEY_BYTES]) -> Result<Self, CryptoError> {
+        if bytes.iter().all(|&b| b == 0) {
+            return Err(CryptoError::WeakAllZeroKey);
+        }
+        Ok(Self { bytes })
+    }
+
+    /// Parse base64url (no-pad) 32-byte DEK.
+    pub fn from_b64url(encoded: &str) -> Result<Self, CryptoError> {
+        let raw = URL_SAFE_NO_PAD
+            .decode(encoded.trim())
+            .map_err(|_| CryptoError::MalformedEnvelope("invalid base64url DEK"))?;
+        if raw.len() != KEY_BYTES {
+            return Err(CryptoError::MalformedEnvelope("DEK must be 32 bytes"));
+        }
+        let mut bytes = [0u8; KEY_BYTES];
+        bytes.copy_from_slice(&raw);
+        Self::from_bytes(bytes)
+    }
+
+    /// Export base64url (no-pad) for transit inside S2S responses (caller must treat as secret).
+    pub fn to_b64url(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.bytes)
+    }
+
+    /// Non-secret SHA-256 fingerprint prefix (16 hex chars) for audit logs.
+    pub fn fingerprint(&self) -> String {
+        use sha2::Digest;
+        let digest = Sha256::digest(self.bytes);
+        hex::encode(&digest[..8])
+    }
+
+    /// Derive a domain-separated 32-byte subkey (`polo-enc-v2`, `polo-hmac-v2`, `polo-yjs-v2`)
+    /// so AES-GCM and HMAC NEVER share raw key material.
+    pub fn derive_subkey(&self, tenant_id: &str, info: &[u8]) -> Result<DerivedKey, CryptoError> {
+        validate_aad_part(tenant_id)?;
+        let hk = Hkdf::<Sha256>::new(Some(tenant_id.as_bytes()), &self.bytes);
+        let mut okm = [0u8; KEY_BYTES];
+        hk.expand(info, &mut okm)
+            .map_err(|_| CryptoError::HkdfExpansionFailed)?;
+        Ok(DerivedKey { bytes: okm })
+    }
+
+    /// Encrypt UTF-8 plaintext to `enc:v2:<kid>:<nonce_b64url>:<ct_tag_b64url>`
+    /// with mandatory AAD `"{tenant_id}|{model}|{field}|{kid}"` (prevents cross-tenant,
+    /// cross-model, cross-field, and version-downgrade swaps).
+    pub fn encrypt_v2(
+        &self,
+        plaintext: &str,
+        tenant_id: &str,
+        model: &str,
+        field: &str,
+        kid: &str,
+    ) -> Result<String, CryptoError> {
+        validate_aad_part(tenant_id)?;
+        validate_aad_part(model)?;
+        validate_aad_part(field)?;
+        validate_kid(kid)?;
+
+        let enc_key = self.derive_subkey(tenant_id, V2_ENC_HKDF_INFO)?;
+        let cipher = Aes256Gcm::new_from_slice(&enc_key.bytes)
+            .map_err(|_| CryptoError::EncryptionFailed)?;
+
+        let mut iv = [0u8; IV_BYTES];
+        OsRng.fill_bytes(&mut iv);
+        let nonce = Nonce::from_slice(&iv);
+
+        let aad = format!("{tenant_id}|{model}|{field}|{kid}");
+        let mut buf = plaintext.as_bytes().to_vec();
+        let tag = cipher
+            .encrypt_in_place_detached(nonce, aad.as_bytes(), &mut buf)
+            .map_err(|_| CryptoError::EncryptionFailed)?;
+        buf.extend_from_slice(tag.as_slice());
+
+        let mut out = String::with_capacity(
+            ENC_V2_PREFIX.len() + kid.len() + 1 + 16 + 1 + (buf.len() * 4 / 3) + 4,
+        );
+        out.push_str(ENC_V2_PREFIX);
+        out.push_str(kid);
+        out.push(':');
+        URL_SAFE_NO_PAD.encode_string(iv, &mut out);
+        out.push(':');
+        URL_SAFE_NO_PAD.encode_string(&buf, &mut out);
+        Ok(out)
+    }
+
+    /// Fail-closed decryption of `enc:v2:<kid>:<nonce_b64url>:<ct_tag_b64url>`.
+    /// NEVER passes through plaintext; verifies AAD `{tenant_id}|{model}|{field}|{kid}`.
+    pub fn decrypt_v2(
+        &self,
+        envelope: &str,
+        tenant_id: &str,
+        model: &str,
+        field: &str,
+    ) -> Result<(String, String), CryptoError> {
+        validate_aad_part(tenant_id)?;
+        validate_aad_part(model)?;
+        validate_aad_part(field)?;
+
+        let inner = envelope
+            .strip_prefix(ENC_V2_PREFIX)
+            .ok_or(CryptoError::MalformedEnvelope("expected enc:v2: prefix"))?;
+        let mut parts = inner.split(':');
+        let kid = parts
+            .next()
+            .ok_or(CryptoError::MalformedEnvelope("missing kid"))?;
+        let iv_b64 = parts
+            .next()
+            .ok_or(CryptoError::MalformedEnvelope("missing nonce"))?;
+        let ct_tag_b64 = parts
+            .next()
+            .ok_or(CryptoError::MalformedEnvelope("missing ciphertext+tag"))?;
+        if parts.next().is_some() {
+            return Err(CryptoError::MalformedEnvelope("too many segments"));
+        }
+        validate_kid(kid)?;
+
+        let iv_vec = URL_SAFE_NO_PAD
+            .decode(iv_b64)
+            .map_err(|_| CryptoError::MalformedEnvelope("invalid base64url nonce"))?;
+        let ct_and_tag = URL_SAFE_NO_PAD
+            .decode(ct_tag_b64)
+            .map_err(|_| CryptoError::MalformedEnvelope("invalid base64url ct+tag"))?;
+        if iv_vec.len() != IV_BYTES {
+            return Err(CryptoError::MalformedEnvelope("nonce must be 12 bytes"));
+        }
+        if ct_and_tag.len() < TAG_BYTES {
+            return Err(CryptoError::MalformedEnvelope("ciphertext shorter than 16-byte tag"));
+        }
+
+        let split_at = ct_and_tag.len() - TAG_BYTES;
+        let mut ct = ct_and_tag[..split_at].to_vec();
+        let tag = Tag::from_slice(&ct_and_tag[split_at..]);
+
+        let enc_key = self.derive_subkey(tenant_id, V2_ENC_HKDF_INFO)?;
+        let cipher = Aes256Gcm::new_from_slice(&enc_key.bytes)
+            .map_err(|_| CryptoError::DecryptionFailed)?;
+        let nonce = Nonce::from_slice(&iv_vec);
+        let aad = format!("{tenant_id}|{model}|{field}|{kid}");
+
+        cipher
+            .decrypt_in_place_detached(nonce, aad.as_bytes(), &mut ct, tag)
+            .map_err(|_| CryptoError::DecryptionFailed)?;
+
+        let plaintext = String::from_utf8(ct).map_err(|_| CryptoError::InvalidUtf8)?;
+        Ok((plaintext, kid.to_string()))
+    }
+
+    /// Compute searchable blind-index HMAC-SHA256 using the dedicated `polo-hmac-v2`
+    /// subkey (never reusing the AES-GCM encryption subkey).
+    pub fn hmac_blind_index_v2(
+        &self,
+        plaintext: &str,
+        tenant_id: &str,
+    ) -> Result<String, CryptoError> {
+        let hmac_key = self.derive_subkey(tenant_id, V2_HMAC_HKDF_INFO)?;
+        let canonical = plaintext.trim().to_lowercase();
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&hmac_key.bytes)
+            .map_err(|_| CryptoError::EncryptionFailed)?;
+        mac.update(canonical.as_bytes());
+        Ok(hex::encode(mac.finalize().into_bytes()))
+    }
+}
+
+fn validate_aad_part(part: &str) -> Result<(), CryptoError> {
+    if part.is_empty()
+        || part.len() > 128
+        || part.contains('|')
+        || part.chars().any(|c| c.is_control())
+    {
+        return Err(CryptoError::InvalidAadComponent);
+    }
+    Ok(())
+}
+
+fn validate_kid(kid: &str) -> Result<(), CryptoError> {
+    if kid.is_empty()
+        || kid.len() > 64
+        || !kid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(CryptoError::InvalidKeyId);
+    }
+    Ok(())
 }
 
 /// Org-scoped 32-byte derived key. Wiped from memory on drop.
@@ -347,11 +565,110 @@ impl MasterKey {
 
         Ok(buf)
     }
+
+    /// Wrap a per-tenant BYOK DEK under the KEK (`MasterKey`) into
+    /// `enc:dek:v2:<kid>:<nonce_b64url>:<ct_tag_b64url>`, binding AAD
+    /// `dek-wrap|{tenant_id}|{kid}` so a wrapped DEK cannot be replayed across tenants.
+    pub fn wrap_dek(
+        &self,
+        dek: &TenantDek,
+        tenant_id: &str,
+        kid: &str,
+    ) -> Result<String, CryptoError> {
+        validate_aad_part(tenant_id)?;
+        validate_kid(kid)?;
+
+        let kek = self.derive_scoped_key(tenant_id, DEK_WRAP_HKDF_INFO)?;
+        let cipher =
+            Aes256Gcm::new_from_slice(&kek.bytes).map_err(|_| CryptoError::EncryptionFailed)?;
+
+        let mut iv = [0u8; IV_BYTES];
+        OsRng.fill_bytes(&mut iv);
+        let nonce = Nonce::from_slice(&iv);
+        let aad = format!("dek-wrap|{tenant_id}|{kid}");
+
+        let mut buf = dek.bytes.to_vec();
+        let tag = cipher
+            .encrypt_in_place_detached(nonce, aad.as_bytes(), &mut buf)
+            .map_err(|_| CryptoError::EncryptionFailed)?;
+        buf.extend_from_slice(tag.as_slice());
+
+        let mut out = String::with_capacity(
+            DEK_WRAP_PREFIX.len() + kid.len() + 1 + 16 + 1 + (buf.len() * 4 / 3) + 4,
+        );
+        out.push_str(DEK_WRAP_PREFIX);
+        out.push_str(kid);
+        out.push(':');
+        URL_SAFE_NO_PAD.encode_string(iv, &mut out);
+        out.push(':');
+        URL_SAFE_NO_PAD.encode_string(&buf, &mut out);
+        Ok(out)
+    }
+
+    /// Unwrap a per-tenant BYOK DEK verifying `dek-wrap|{tenant_id}|{kid}` AAD.
+    pub fn unwrap_dek(
+        &self,
+        wrapped: &str,
+        tenant_id: &str,
+    ) -> Result<(TenantDek, String), CryptoError> {
+        validate_aad_part(tenant_id)?;
+
+        let inner = wrapped
+            .strip_prefix(DEK_WRAP_PREFIX)
+            .ok_or(CryptoError::MalformedEnvelope("expected enc:dek:v2: prefix"))?;
+        let mut parts = inner.split(':');
+        let kid = parts
+            .next()
+            .ok_or(CryptoError::MalformedEnvelope("missing kid"))?;
+        let iv_b64 = parts
+            .next()
+            .ok_or(CryptoError::MalformedEnvelope("missing nonce"))?;
+        let ct_tag_b64 = parts
+            .next()
+            .ok_or(CryptoError::MalformedEnvelope("missing wrapped key"))?;
+        if parts.next().is_some() {
+            return Err(CryptoError::MalformedEnvelope("too many segments"));
+        }
+        validate_kid(kid)?;
+
+        let iv_vec = URL_SAFE_NO_PAD
+            .decode(iv_b64)
+            .map_err(|_| CryptoError::MalformedEnvelope("invalid base64url nonce"))?;
+        let ct_and_tag = URL_SAFE_NO_PAD
+            .decode(ct_tag_b64)
+            .map_err(|_| CryptoError::MalformedEnvelope("invalid base64url wrapped DEK"))?;
+        if iv_vec.len() != IV_BYTES {
+            return Err(CryptoError::MalformedEnvelope("nonce must be 12 bytes"));
+        }
+        if ct_and_tag.len() != KEY_BYTES + TAG_BYTES {
+            return Err(CryptoError::MalformedEnvelope("wrapped DEK must be 48 bytes"));
+        }
+
+        let mut ct = ct_and_tag[..KEY_BYTES].to_vec();
+        let tag = Tag::from_slice(&ct_and_tag[KEY_BYTES..]);
+
+        let kek = self.derive_scoped_key(tenant_id, DEK_WRAP_HKDF_INFO)?;
+        let cipher =
+            Aes256Gcm::new_from_slice(&kek.bytes).map_err(|_| CryptoError::DecryptionFailed)?;
+        let nonce = Nonce::from_slice(&iv_vec);
+        let aad = format!("dek-wrap|{tenant_id}|{kid}");
+
+        cipher
+            .decrypt_in_place_detached(nonce, aad.as_bytes(), &mut ct, tag)
+            .map_err(|_| CryptoError::DecryptionFailed)?;
+
+        let mut key_bytes = [0u8; KEY_BYTES];
+        key_bytes.copy_from_slice(&ct);
+        ct.zeroize();
+        let dek = TenantDek::from_bytes(key_bytes)?;
+        key_bytes.zeroize();
+        Ok((dek, kid.to_string()))
+    }
 }
 
-/// Returns `true` if `value` is an `enc:v1:` envelope.
+/// Returns `true` if `value` is an `enc:v1:` or `enc:v2:` envelope.
 pub fn is_encrypted(value: &str) -> bool {
-    value.starts_with(ENC_PREFIX)
+    value.starts_with(ENC_PREFIX) || value.starts_with(ENC_V2_PREFIX)
 }
 
 // ─── Service-to-Service (S2S) Authentication ────────────────────────────────
@@ -749,10 +1066,12 @@ mod tests {
         let ct = key
             .encrypt_pii_field("+33 6 12 34 56 78", "org-1")
             .unwrap();
-        let mut bytes = ct.into_bytes();
-        let last = bytes.len() - 1;
-        bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
-        let tampered = String::from_utf8(bytes).unwrap();
+        let mut parts: Vec<String> = ct.split(':').map(str::to_string).collect();
+        let last_idx = parts.len() - 1;
+        let mut raw = URL_SAFE_NO_PAD.decode(&parts[last_idx]).unwrap();
+        raw[0] ^= 0x01;
+        parts[last_idx] = URL_SAFE_NO_PAD.encode(&raw);
+        let tampered = parts.join(":");
         assert_eq!(
             key.decrypt_pii_field(&tampered, "org-1"),
             Err(CryptoError::DecryptionFailed)

@@ -79,8 +79,18 @@ class PoloDocumentTemplate(models.Model):
 
     @api.depends('version_ids')
     def _compute_version_count(self):
+        counts = {}
+        real_ids = [r.id for r in self if r.id and not isinstance(r.id, models.NewId)]
+        if real_ids:
+            for tmpl, cnt in self.env['polo.document.template.version']._read_group(
+                [('template_id', 'in', real_ids)],
+                groupby=['template_id'],
+                aggregates=['__count'],
+            ):
+                if tmpl:
+                    counts[tmpl.id] = int(cnt or 0)
         for rec in self:
-            rec.version_count = len(rec.version_ids)
+            rec.version_count = counts.get(rec.id, 0)
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -154,7 +164,7 @@ class PoloDocumentTemplateVersion(models.Model):
         'polo.document.template',
         string='Template',
         required=True,
-        ondelete='cascade',
+        ondelete='restrict',
         index=True,
     )
     version_number = fields.Integer(string='Version #', required=True, readonly=True)
@@ -165,6 +175,7 @@ class PoloDocumentTemplateVersion(models.Model):
         string='Published By',
         default=lambda self: self.env.user,
         readonly=True,
+        ondelete='restrict',
     )
     checksum_sha256 = fields.Char(string='SHA-256 Checksum', size=64, readonly=True)
 
@@ -180,6 +191,28 @@ class PoloDocumentTemplateVersion(models.Model):
             'Legacy UUID must be unique per company.',
         ),
     ]
+
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE OR REPLACE FUNCTION polo_doc_tmpl_ver_immutable_fn()
+            RETURNS TRIGGER AS $$
+            BEGIN
+                RAISE EXCEPTION
+                    'polo_document_template_version is strictly append-only; % is prohibited', TG_OP
+                    USING ERRCODE = '42501';
+            END;
+            $$ LANGUAGE plpgsql;
+
+            DROP TRIGGER IF EXISTS polo_doc_tmpl_ver_immutable_trg ON polo_document_template_version;
+            CREATE TRIGGER polo_doc_tmpl_ver_immutable_trg
+                BEFORE UPDATE OR DELETE OR TRUNCATE ON polo_document_template_version
+                FOR EACH STATEMENT
+                EXECUTE FUNCTION polo_doc_tmpl_ver_immutable_fn();
+            ALTER TABLE polo_document_template_version ENABLE ALWAYS TRIGGER polo_doc_tmpl_ver_immutable_trg;
+            """
+        )
 
     def write(self, vals):
         raise AccessError(

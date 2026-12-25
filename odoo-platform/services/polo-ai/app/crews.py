@@ -16,17 +16,20 @@ from app.config import Settings, get_settings
 from app.hindsight_memory import HindsightMemoryClient, build_polo_tags
 from app.llm_router import AiInvocationAudit, LlmRequest, LlmRouter, ProviderCredentials, ProviderName
 from app.security import (
-    SerumAgentPolicy,
+    NdaTier,
     SerumPolicyClient,
     SerumPolicyDecision,
     SerumPolicyDeniedError,
     SsrfViolationError,
     assert_document_ai_safe,
     assert_documents_ai_safe,
+    assert_provider_allowed_for_tier,
     fetch_pinned_public_url,
     is_document_ai_safe,
     resolve_and_pin_public_url,
     sanitize_untrusted_text,
+    strictest_nda_tier,
+    validate_outbound_url,
     validate_public_url,
 )
 
@@ -129,10 +132,13 @@ class AiAssistantService:
             raise ValueError(f"Unsupported AI Assistant action: {action}")
 
         # Fail-closed NDA Tier-D check on request and every context item BEFORE any memory or LLM egress!
-        assert_document_ai_safe(req.nda_tier, context=f"ai_assistant:{action}")
-        item_tiers = [str(item.get("nda_tier", "standard")) for item in req.context_items]
+        req_tier = assert_document_ai_safe(req.nda_tier, context=f"ai_assistant:{action}")
+        item_tiers = [str(item.get("nda_tier", req_tier.value)) for item in req.context_items]
+        effective_tier = req_tier
         if item_tiers:
-            assert_documents_ai_safe(item_tiers, context=f"ai_assistant:{action}")
+            effective_tier = strictest_nda_tier(
+                [req_tier, assert_documents_ai_safe(item_tiers, context=f"ai_assistant:{action}")]
+            )
 
         untrusted_docs = [
             {
@@ -149,8 +155,7 @@ class AiAssistantService:
         memory_allowed = (
             self.memory_client.enabled
             and not req.ai_opt_out
-            and is_document_ai_safe(req.nda_tier)
-            and all(is_document_ai_safe(t) for t in item_tiers)
+            and effective_tier != NdaTier.TIER_D_NO_AI
         )
         system_prompt = ASSISTANT_SYSTEM_PROMPTS[action]
         memory_context_used = False
@@ -171,7 +176,7 @@ class AiAssistantService:
                     tags=recall_tags,
                     tags_match="any_strict",
                     budget="mid",
-                    nda_tier=req.nda_tier,
+                    nda_tier=effective_tier.value,
                     ai_opt_out=req.ai_opt_out,
                 )
                 memory_lines = [
@@ -195,7 +200,7 @@ class AiAssistantService:
                 action=f"assistant:{action}",
                 provider=req.provider,
                 credentials=req.credentials,
-                nda_tier=req.nda_tier,
+                nda_tier=effective_tier.value,
                 document_nda_tiers=item_tiers,
                 system_instruction=system_prompt,
                 untrusted_documents=untrusted_docs,
@@ -229,7 +234,7 @@ class AiAssistantService:
                         "session_id": effective_session_id,
                         "module": "assistant",
                     },
-                    nda_tier=req.nda_tier,
+                    nda_tier=effective_tier.value,
                     ai_opt_out=req.ai_opt_out,
                 )
                 memory_retained = True
@@ -356,7 +361,6 @@ class CrewRunRequest(BaseModel):
     tasks: list[CrewTaskSpec] = Field(min_length=1)
     approval_confirmed: bool = False
     serum_environment: str | None = None
-    serum_policy: SerumAgentPolicy | None = None
 
 
 class CrewTaskResult(BaseModel):
@@ -409,7 +413,7 @@ class CrewRunner:
             for t in req.tasks:
                 assert_document_ai_safe(t.nda_tier, context=f"crew:{req.crew_id}:{t.task_id}")
 
-            # 2. Evaluate SERUM agents policy for EVERY task agent upfront (fail-closed!).
+            # 2. Evaluate authoritative SERUM agents policy for EVERY task agent upfront (fail-closed!).
             decisions: list[SerumPolicyDecision] = []
             for t in req.tasks:
                 dec = self.serum_client.evaluate_agent_policy(
@@ -417,7 +421,6 @@ class CrewRunner:
                     agent_id=t.agent_id,
                     approval_confirmed=req.approval_confirmed,
                     environment=req.serum_environment,
-                    policy=req.serum_policy,
                     require_propose_only=True,
                 )
                 decisions.append(dec)
@@ -445,7 +448,6 @@ class CrewRunner:
                     agent_id=task.agent_id,
                     approval_confirmed=req.approval_confirmed,
                     environment=req.serum_environment,
-                    policy=req.serum_policy,
                     require_propose_only=True,
                 ):
                     docs: list[dict[str, str]] = []
@@ -605,6 +607,13 @@ class CompetitorResearchService:
         # 2. Validate (and optionally fetch via dial-time IP pinning) seed URLs (max 6 docs)
         for seed in req.seed_urls[:6]:
             if req.fetch_seed_urls:
+                assert_provider_allowed_for_tier(
+                    "tavily",
+                    req.nda_tier,
+                    target_url=seed,
+                    settings=self.settings,
+                    context="competitor_research",
+                )
                 try:
                     pinned, resp = await fetch_pinned_public_url(
                         seed,

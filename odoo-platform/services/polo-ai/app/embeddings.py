@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from collections import Counter
+from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -14,7 +14,12 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
-from app.security import assert_document_ai_safe
+from app.security import (
+    NdaTier,
+    assert_document_ai_safe,
+    assert_provider_allowed_for_tier,
+    strictest_nda_tier,
+)
 
 COHERE_EMBED_MODEL = "embed-multilingual-v3.0"
 EMBEDDING_DIM = 1024
@@ -127,21 +132,52 @@ class ReferenceSearchHit(BaseModel):
 
 
 class EmbeddingService:
-    """Cohere embed-multilingual-v3.0 client with SHA-256 content-hash deduplication."""
+    """Cohere embed-multilingual-v3.0 client with SHA-256 content-hash deduplication & bounded LRU cache."""
 
     def __init__(
         self,
         settings: Settings | None = None,
         http_client: httpx.AsyncClient | None = None,
+        *,
+        max_cache_entries: int | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self._http_client = http_client
-        # Keyed by (org_id, input_type, content_hash) -> (vector, provider)
-        self._cache: dict[tuple[str, str, str], tuple[list[float], Literal["cohere", "local-deterministic"]]] = {}
+        self._max_cache_entries = max(
+            16,
+            int(
+                max_cache_entries
+                if max_cache_entries is not None
+                else self.settings.embedding_cache_max_entries
+            ),
+        )
+        # Bounded LRU keyed by (org_id, input_type, content_hash) -> (vector, provider)
+        self._cache: OrderedDict[
+            tuple[str, str, str], tuple[list[float], Literal["cohere", "local-deterministic"]]
+        ] = OrderedDict()
         self.cohere_api_calls: int = 0
 
     def cache_size(self) -> int:
         return len(self._cache)
+
+    def _cache_get(
+        self, key: tuple[str, str, str]
+    ) -> tuple[list[float], Literal["cohere", "local-deterministic"]] | None:
+        val = self._cache.get(key)
+        if val is not None:
+            self._cache.move_to_end(key)
+        return val
+
+    def _cache_put(
+        self,
+        key: tuple[str, str, str],
+        val: tuple[list[float], Literal["cohere", "local-deterministic"]],
+    ) -> None:
+        if key in self._cache:
+            self._cache.move_to_end(key)
+        self._cache[key] = val
+        while len(self._cache) > self._max_cache_entries:
+            self._cache.popitem(last=False)
 
     def build_cohere_payload(
         self,
@@ -163,14 +199,24 @@ class EmbeddingService:
         org_id: str,
         texts: list[str],
         input_type: Literal["search_document", "search_query"] = "search_document",
-        nda_tier: str = "standard",
+        nda_tier: str | NdaTier = "standard",
         api_key_override: str | None = None,
     ) -> list[EmbeddingItem]:
         """Embed texts into 1024-dim vectors, skipping unchanged texts via SHA-256 dedup."""
-        # Block external Cohere API egress on Tier-D NDA docs (local deterministic remains safe if no key).
+        # Always fail-closed on Tier-D / empty / unknown nda_tier BEFORE any processing!
+        effective_tier = assert_document_ai_safe(nda_tier, context="embeddings")
+
         effective_key = api_key_override if api_key_override is not None else self.settings.cohere_api_key
+        cohere_url = f"{self.settings.cohere_base_url.rstrip('/')}/v2/embed"
         if effective_key:
-            assert_document_ai_safe(nda_tier, context="cohere_embeddings")
+            # Block Tier-C ('strict') and air-gapped cloud egress to external Cohere API!
+            assert_provider_allowed_for_tier(
+                "cohere",
+                effective_tier,
+                target_url=cohere_url,
+                settings=self.settings,
+                context="cohere_embeddings",
+            )
 
         results: list[EmbeddingItem | None] = [None] * len(texts)
         missing_indices: list[int] = []
@@ -180,7 +226,7 @@ class EmbeddingService:
         for idx, text in enumerate(texts):
             h = content_hash_text(text)
             cache_key = (org_id, input_type, h)
-            cached = self._cache.get(cache_key)
+            cached = self._cache_get(cache_key)
             if cached is not None:
                 vec, provider = cached
                 results[idx] = EmbeddingItem(
@@ -202,7 +248,6 @@ class EmbeddingService:
             provider: Literal["cohere", "local-deterministic"] = "local-deterministic"
 
             if effective_key:
-                url = f"{self.settings.cohere_base_url.rstrip('/')}/v2/embed"
                 payload = self.build_cohere_payload(missing_texts, input_type=input_type)
                 headers = {
                     "Authorization": f"Bearer {effective_key}",
@@ -211,10 +256,10 @@ class EmbeddingService:
                 self.cohere_api_calls += 1
                 try:
                     if self._http_client is not None:
-                        resp = await self._http_client.post(url, headers=headers, json=payload, timeout=15.0)
+                        resp = await self._http_client.post(cohere_url, headers=headers, json=payload, timeout=15.0)
                     else:
                         async with httpx.AsyncClient(timeout=15.0) as client:
-                            resp = await client.post(url, headers=headers, json=payload)
+                            resp = await client.post(cohere_url, headers=headers, json=payload)
                     if resp.status_code == 200:
                         data = resp.json()
                         emb = data.get("embeddings", {})
@@ -230,7 +275,7 @@ class EmbeddingService:
                 provider = "local-deterministic"
 
             for idx, text, h, vec in zip(missing_indices, missing_texts, missing_hashes, vectors, strict=True):
-                self._cache[(org_id, input_type, h)] = (vec, provider)
+                self._cache_put((org_id, input_type, h), (vec, provider))
                 results[idx] = EmbeddingItem(
                     text=text,
                     content_hash=h,
@@ -309,14 +354,50 @@ def _tag_overlap_score(query_tags: list[str], doc_tags: list[str]) -> float:
 
 
 class HybridReferenceSearcher:
-    """In-memory / pgvector-compatible hybrid cosine + BM25 + tag + recency reference index."""
+    """Bounded-LRU in-memory / pgvector-compatible hybrid cosine + BM25 + tag + recency reference index."""
 
-    def __init__(self, embedding_service: EmbeddingService) -> None:
+    def __init__(
+        self,
+        embedding_service: EmbeddingService,
+        *,
+        max_orgs: int | None = None,
+        max_per_org: int | None = None,
+    ) -> None:
         self.embedding_service = embedding_service
-        self._references: dict[str, dict[str, ReferenceRecord]] = {}
+        self._max_orgs = max(
+            1,
+            int(max_orgs if max_orgs is not None else embedding_service.settings.reference_cache_max_orgs),
+        )
+        self._max_per_org = max(
+            16,
+            int(
+                max_per_org
+                if max_per_org is not None
+                else embedding_service.settings.reference_cache_max_per_org
+            ),
+        )
+        self._references: OrderedDict[str, OrderedDict[str, ReferenceRecord]] = OrderedDict()
+
+    def _get_or_create_org_store(self, org_id: str) -> OrderedDict[str, ReferenceRecord]:
+        store = self._references.get(org_id)
+        if store is None:
+            store = OrderedDict()
+            self._references[org_id] = store
+            while len(self._references) > self._max_orgs:
+                self._references.popitem(last=False)
+        else:
+            self._references.move_to_end(org_id)
+        return store
+
+    def _put_org_record(self, store: OrderedDict[str, ReferenceRecord], rec: ReferenceRecord) -> None:
+        if rec.reference_id in store:
+            store.move_to_end(rec.reference_id)
+        store[rec.reference_id] = rec
+        while len(store) > self._max_per_org:
+            store.popitem(last=False)
 
     async def upsert_references(self, org_id: str, records: list[ReferenceRecord]) -> int:
-        org_store = self._references.setdefault(org_id, {})
+        org_store = self._get_or_create_org_store(org_id)
         texts_to_embed: list[str] = []
         target_records: list[ReferenceRecord] = []
 
@@ -329,25 +410,27 @@ class HybridReferenceSearcher:
             if existing and existing.content_hash == rec_hash and existing.embedding:
                 rec.embedding = existing.embedding
                 rec.content_hash = rec_hash
-                org_store[rec.reference_id] = rec
+                self._put_org_record(org_store, rec)
             elif rec.embedding and len(rec.embedding) == EMBEDDING_DIM:
                 rec.content_hash = rec_hash
-                org_store[rec.reference_id] = rec
+                self._put_org_record(org_store, rec)
             else:
                 rec.content_hash = rec_hash
                 texts_to_embed.append(combined)
                 target_records.append(rec)
 
         if texts_to_embed:
+            batch_tier = strictest_nda_tier([r.nda_tier for r in target_records])
             embedded = await self.embedding_service.embed_texts(
                 org_id=org_id,
                 texts=texts_to_embed,
                 input_type="search_document",
+                nda_tier=batch_tier,
             )
             for rec, emb in zip(target_records, embedded, strict=True):
                 rec.embedding = emb.vector
                 rec.content_hash = emb.content_hash
-                org_store[rec.reference_id] = rec
+                self._put_org_record(org_store, rec)
 
         return len(records)
 
@@ -365,7 +448,10 @@ class HybridReferenceSearcher:
         if candidates is not None:
             await self.upsert_references(org_id, candidates)
 
-        org_store = self._references.get(org_id, {})
+        org_store = self._references.get(org_id)
+        if org_store is None:
+            return []
+        self._references.move_to_end(org_id)
         allowed_statuses = {s.lower() for s in statuses} if statuses else None
         pool = [
             rec

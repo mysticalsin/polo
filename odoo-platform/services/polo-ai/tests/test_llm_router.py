@@ -13,6 +13,7 @@ from app.llm_router import (
     ProviderCredentials,
     build_provider_request,
 )
+from app.security import AirgapEgressViolationError, DailyCostCapExceededError
 
 
 def test_build_provider_requests_all_five_direct_providers_and_dust() -> None:
@@ -90,8 +91,22 @@ def test_build_provider_requests_all_five_direct_providers_and_dust() -> None:
 
 @pytest.mark.asyncio
 async def test_llm_router_executes_all_providers_with_pii_scrub_and_art50_audit() -> None:
+    # By default allow_non_eu_llm=False blocks Moonshot China (api.moonshot.cn)
+    eu_router = LlmRouter(settings=Settings(polo_engine_url="", kimi_api_key="kimi-key"))
+    with pytest.raises(AirgapEgressViolationError):
+        await eu_router.complete(
+            LlmRequest(
+                org_id="org-acme",
+                action="test_route",
+                provider="kimi",
+                system_instruction="Respond concisely",
+                untrusted_user_input="Check compliance",
+            )
+        )
+
     cfg = Settings(
         polo_engine_url="",
+        allow_non_eu_llm=True,
         anthropic_api_key="ant-key",
         openai_api_key="oai-key",
         kimi_api_key="kimi-key",
@@ -226,17 +241,19 @@ async def test_llm_router_returns_unavailable_on_outage_and_enforces_cost_cap() 
         assert resp.audit.status == "UNAVAILABLE"
         assert resp.text == ""
 
-    # Daily cost cap enforcement
+    # Daily cost cap enforcement raises DailyCostCapExceededError (HTTP 429 on API surface)
     router._daily_spend_micros[("org-capped", router.invocations[0].created_at[:10])] = 1_000_000
-    capped = await router.complete(
-        LlmRequest(
-            org_id="org-capped",
-            action="draft",
-            provider="mock",
-            system_instruction="Draft",
-            untrusted_user_input="Hello",
-            daily_cost_cap_micros=500_000,
+    with pytest.raises(DailyCostCapExceededError) as exc_info:
+        await router.complete(
+            LlmRequest(
+                org_id="org-capped",
+                action="draft",
+                provider="mock",
+                system_instruction="Draft",
+                untrusted_user_input="Hello",
+                daily_cost_cap_micros=500_000,
+            )
         )
-    )
-    assert capped.status == "UNAVAILABLE"
-    assert capped.audit.error_reason == "daily_cost_cap_exceeded"
+    assert exc_info.value.org_id == "org-capped"
+    assert router.invocations[-1].status == "blocked"
+    assert router.invocations[-1].error_reason == "daily_cost_cap_exceeded"

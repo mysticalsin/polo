@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -95,10 +97,12 @@ func setupTestGateway(t *testing.T) (*httptest.Server, *Gateway, *auth.StaticAPI
 				case "polo.signature.request":
 					ormArgs, _ := args[5].([]any)
 					rawDom, _ := json.Marshal(ormArgs)
-					if strings.Contains(string(rawDom), "tok-sign-1") {
+					tokHashBytes := sha256.Sum256([]byte("tok-sign-1"))
+					tokHashHex := hex.EncodeToString(tokHashBytes[:])
+					if strings.Contains(string(rawDom), tokHashHex) && !strings.Contains(string(rawDom), "legacy_uuid") {
 						_ = json.NewEncoder(w).Encode(map[string]any{
 							"jsonrpc": "2.0", "id": req.ID,
-							"result": []map[string]any{{"id": 51, "legacy_uuid": "tok-sign-1", "name": "MSA Agreement", "status": "sent", "company_id": []any{1, "Co1"}, "provider": "internal"}},
+							"result": []map[string]any{{"id": 51, "legacy_uuid": "sig-req-51", "name": "MSA Agreement", "status": "sent", "company_id": []any{1, "Co1"}, "provider": "internal"}},
 						})
 						return
 					}
@@ -477,6 +481,13 @@ func TestRouter_Remediations_GDPR_S2S_RPC_Public_And_Allowlists(t *testing.T) {
 				})
 				return
 			default:
+				rawDom, _ := json.Marshal(ormArgs)
+				domStr := string(rawDom)
+				// Support HIGH-2 numeric ID ownership verification for tenant 1 while denying foreign tenants.
+				if strings.Contains(domStr, `["id","="`) && strings.Contains(domStr, `["company_id","=",1]`) {
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": []map[string]any{{"id": 1}}})
+					return
+				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": []map[string]any{}})
 				return
 			}

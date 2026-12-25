@@ -25,6 +25,24 @@ import (
 )
 
 func main() {
+	// Built-in --healthcheck probe for distroless runtime images (zero curl/sh in container).
+	if len(os.Args) > 1 && os.Args[1] == "--healthcheck" {
+		port := os.Getenv("API_PORT")
+		if port == "" {
+			port = os.Getenv("PORT")
+		}
+		if port == "" {
+			port = "4000"
+		}
+		client := &http.Client{Timeout: 3 * time.Second}
+		resp, err := client.Get("http://127.0.0.1:" + port + "/livez")
+		if err != nil || resp.StatusCode != http.StatusOK {
+			os.Exit(1)
+		}
+		_ = resp.Body.Close()
+		os.Exit(0)
+	}
+
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
@@ -91,7 +109,13 @@ func main() {
 
 	ingress := webhooks.NewIngressHandler(cfg, odooClient, rdb, reg)
 	ingress.DustLookup = &webhooks.OdooDustOrgLookup{Odoo: odooClient}
-	dispatcher := webhooks.NewDispatcher(webhooks.DispatcherOptions{Metrics: reg})
+	dispatcher := webhooks.NewDispatcher(webhooks.DispatcherOptions{
+		Metrics:            reg,
+		DeploymentMode:     cfg.DeploymentMode,
+		AirgapAllowedCIDRs: cfg.AirgapAllowedCIDRs,
+		AirgapAllowedHosts: cfg.AirgapAllowedHosts,
+		AllowNonEuLLM:      cfg.AllowNonEuLLM,
+	})
 	rtHub := realtime.NewHub(rdb, odooClient, cfg.PoloEngineURL, reg)
 	rtHub.ConfigureSecurity(cfg.PoloS2SSecret, cfg.AllowedOrigins, cfg.IsProduction())
 

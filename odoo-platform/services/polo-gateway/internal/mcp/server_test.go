@@ -99,6 +99,14 @@ func newMockOdooForMCP(t *testing.T) (*httptest.Server, *atomic.Int32) {
 					"result": []map[string]any{{"id": 888, "kam_initiative_id": []any{55, "KAM Init"}, "partner_id": false}},
 				})
 				return
+			case "polo.kam.session":
+				rawDom, _ := json.Marshal(ormArgs)
+				if strings.Contains(string(rawDom), `["company_id","=",1]`) {
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": []map[string]any{{"id": 10}}})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": []map[string]any{}})
+				return
 			default:
 				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": []map[string]any{}})
 				return

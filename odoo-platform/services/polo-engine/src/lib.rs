@@ -10,5 +10,6 @@
 pub mod chunker;
 pub mod crdt;
 pub mod crypto;
+pub mod domain;
 pub mod evidence;
 pub mod metrics;

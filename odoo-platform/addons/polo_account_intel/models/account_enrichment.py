@@ -95,6 +95,14 @@ class PoloAccountEnrichment(models.Model):
                 (amount * MICROS_DIVISOR).to_integral_value(rounding=ROUND_HALF_UP)
             )
 
+    @api.constrains('partner_id')
+    def _check_partner_is_company(self):
+        for rec in self:
+            if rec.partner_id and not rec.partner_id.is_company:
+                raise ValidationError(
+                    'Account enrichments must reference a company account (is_company=True), not an individual contact.'
+                )
+
     @api.constrains('confidence_bps')
     def _check_confidence_bps(self):
         for rec in self:

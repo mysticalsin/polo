@@ -446,6 +446,8 @@
         <field name="arch" type="xml">
             <list string="Organization Settings">
                 <field name="company_id"/>
+                <field name="deployment_mode"/>
+                <field name="require_dual_control"/>
                 <field name="default_currency_id"/>
                 <field name="timezone"/>
                 <field name="ai_cost_cap_daily_micros"/>
@@ -460,11 +462,99 @@
         <field name="view_mode">list,form</field>
     </record>
 
+    <!-- 4-Eyes Maker-Checker Approval Requests -->
+    <record id="view_polo_approval_request_list" model="ir.ui.view">
+        <field name="name">polo.approval.request.list</field>
+        <field name="model">polo.approval.request</field>
+        <field name="arch" type="xml">
+            <list string="4-Eyes Approval Queue" delete="0">
+                <field name="action_type"/>
+                <field name="target_model"/>
+                <field name="target_res_id"/>
+                <field name="maker_user_id"/>
+                <field name="checker_user_id"/>
+                <field name="status"/>
+                <field name="expires_at"/>
+                <field name="create_date"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_polo_approval_request_form" model="ir.ui.view">
+        <field name="name">polo.approval.request.form</field>
+        <field name="model">polo.approval.request</field>
+        <field name="arch" type="xml">
+            <form string="4-Eyes Approval Request" delete="0">
+                <header>
+                    <button name="action_approve" type="object" string="Approve (Checker)" class="btn-primary" invisible="status != 'pending'"/>
+                    <button name="action_reject" type="object" string="Reject" class="btn-secondary" invisible="status != 'pending'"/>
+                    <button name="action_cancel" type="object" string="Cancel" invisible="status != 'pending'"/>
+                    <field name="status" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="company_id"/>
+                            <field name="action_type"/>
+                            <field name="target_model"/>
+                            <field name="target_res_id"/>
+                            <field name="expires_at"/>
+                        </group>
+                        <group>
+                            <field name="maker_user_id"/>
+                            <field name="checker_user_id"/>
+                            <field name="decided_at"/>
+                            <field name="executed_at"/>
+                            <field name="payload_sha256"/>
+                        </group>
+                    </group>
+                    <group>
+                        <field name="reason"/>
+                        <field name="decision_note"/>
+                        <field name="payload_json"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_polo_approval_request" model="ir.actions.act_window">
+        <field name="name">4-Eyes Approval Queue</field>
+        <field name="res_model">polo.approval.request</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <!-- Per-Tenant BYOK Encryption Keys -->
+    <record id="view_polo_tenant_key_list" model="ir.ui.view">
+        <field name="name">polo.tenant.key.list</field>
+        <field name="model">polo.tenant.key</field>
+        <field name="arch" type="xml">
+            <list string="Tenant BYOK Encryption Keys" delete="0">
+                <field name="company_id"/>
+                <field name="kid"/>
+                <field name="key_version"/>
+                <field name="kek_provider"/>
+                <field name="dek_fingerprint"/>
+                <field name="state"/>
+                <field name="rotated_at"/>
+                <field name="shredded_at"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="action_polo_tenant_key" model="ir.actions.act_window">
+        <field name="name">Tenant BYOK Keys</field>
+        <field name="res_model">polo.tenant.key</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
     <!-- Menu Items wired to actions -->
     <menuitem id="menu_polo_analytics_reports" name="Reports" parent="polo_core.menu_polo_analytics_section" action="action_polo_analytics_report" sequence="10"/>
     <menuitem id="menu_polo_analytics_dashboards" name="Dashboards" parent="polo_core.menu_polo_analytics_section" action="action_polo_analytics_dashboard" sequence="20"/>
 
     <menuitem id="menu_polo_org_settings" name="Org Settings" parent="polo_core.menu_polo_governance_section" action="action_polo_org_settings" sequence="10" groups="polo_core.group_polo_admin"/>
+    <menuitem id="menu_polo_approval_requests" name="4-Eyes Approvals" parent="polo_core.menu_polo_governance_section" action="action_polo_approval_request" sequence="15" groups="polo_core.group_polo_manager"/>
+    <menuitem id="menu_polo_tenant_keys" name="Tenant BYOK Keys" parent="polo_core.menu_polo_governance_section" action="action_polo_tenant_key" sequence="18" groups="polo_core.group_polo_admin"/>
     <menuitem id="menu_polo_rbac_roles" name="RBAC Roles" parent="polo_core.menu_polo_governance_section" action="action_polo_rbac_role" sequence="20" groups="polo_core.group_polo_admin"/>
     <menuitem id="menu_polo_access_groups" name="Access Groups" parent="polo_core.menu_polo_governance_section" action="action_polo_access_group" sequence="25" groups="polo_core.group_polo_admin"/>
     <menuitem id="menu_polo_territories" name="Territories" parent="polo_core.menu_polo_governance_section" action="action_polo_territory" sequence="30"/>

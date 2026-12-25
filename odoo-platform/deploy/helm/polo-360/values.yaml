@@ -1,0 +1,144 @@
+# Polo 360° — Base Bank-Grade Helm Values (PodSecurity: restricted)
+global:
+  # Deployment topology: saas_pooled | saas_silo | onprem_airgapped
+  deploymentMode: saas_pooled
+  rlsEnabled: true
+  requireDualControl: true
+  allowNonEuLlm: false
+  imageRegistry: ""
+  imagePullSecrets: []
+  # Reference an existing K8s Secret created by ExternalSecrets / Vault / SealedSecrets
+  existingSecret: "polo-360-secrets"
+
+# Strict Kubernetes Pod Security Standard (`restricted`) enforced on every workload
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop:
+      - ALL
+
+networkPolicy:
+  enabled: true
+  defaultDenyAll: true
+  # Set true in onprem_airgapped to prohibit ALL external public egress
+  blockPublicEgress: false
+  allowedEgressCidrs:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+
+pgbouncer:
+  enabled: true
+  image: edoburu/pgbouncer:v1.23.1-p0
+  txPool:
+    replicas: 2
+    port: 6432
+    poolMode: transaction
+    maxClientConn: 1000
+    defaultPoolSize: 40
+    reservePoolSize: 10
+    maxPreparedStatements: 0
+    serverResetQuery: "DISCARD ALL"
+  sessionPool:
+    replicas: 1
+    port: 6433
+    poolMode: session
+    maxClientConn: 128
+    defaultPoolSize: 16
+
+odoo:
+  replicas: 2
+  image: polo-odoo:18.0
+  port: 8069
+  geventPort: 8072
+  workers: 5
+  dbMaxConn: 16
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 3Gi
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+
+gateway:
+  replicas: 2
+  image: polo-gateway:latest
+  apiPort: 4000
+  mcpPort: 4001
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 12
+    targetCPUUtilizationPercentage: 65
+
+engine:
+  replicas: 2
+  image: polo-engine:latest
+  port: 8090
+  resources:
+    requests:
+      cpu: 250m
+      memory: 128Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+
+ai:
+  replicas: 2
+  image: polo-ai:latest
+  port: 4003
+  ollamaBaseUrl: ""
+  airgapAllowedHosts: "ollama,vllm,hindsight,odoo,polo-engine,polo-ai,polo-gateway"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1500m
+      memory: 1536Mi
+
+web:
+  replicas: 2
+  image: polo-web:latest
+  port: 8080
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+    interval: 15s

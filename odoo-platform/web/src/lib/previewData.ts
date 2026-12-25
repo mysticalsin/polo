@@ -468,7 +468,7 @@ export const PREVIEW_RFP_WORKSPACE: RfpWorkspace = {
       band: 'POSSIBLE',
       scoreBps: 4500,
       evidenceKinds: ['rfp.stated-in-document', 'contradiction'],
-      rationale: 'CONTRADICTION HOLD (ADR-0004): Base RFP and Addendum #1 disagree — clamped to 0.45 POSSIBLE for human legal resolution.',
+      rationale: 'CONTRADICTION HOLD (Evidence Policy): Base RFP and Addendum #1 disagree — clamped to 0.45 POSSIBLE for human legal resolution.',
       status: 'PROPOSED',
       producedByAgentKey: 'rfp-compliance-proposer',
       citations: [
@@ -558,7 +558,7 @@ export const PREVIEW_SERUM: SerumControlPlaneData = {
     { id: 'sv-4', surface: 'tools', environment: 'production', version: 9, status: 'published', updatedBy: 'Tony Walteur', updatedAt: '2026-12-02', summary: '34 MCP tools enabled; fail-closed rate limit 60/min & 600/hr', configJson: { dryRun: false, rateLimitPerMinute: 60, rateLimitPerHour: 600 } },
     { id: 'sv-5', surface: 'connectors', environment: 'production', version: 5, status: 'draft', updatedBy: 'Platform SRE', updatedAt: '2026-12-04', summary: 'Require <30-day passing test before outbound webhook / Sillage sync', configJson: { requireFreshTestDays: 30, ssrfPinDialer: true } },
     { id: 'sv-6', surface: 'prompt_library', environment: 'production', version: 8, status: 'published', updatedBy: 'Claire Moreau', updatedAt: '2026-11-30', summary: 'XML <untrusted_document> wrapping mandatory across all RFP prompts', configJson: { xmlSafetyEnvelope: true, piiScrubPreLlm: true } },
-    { id: 'sv-7', surface: 'evals_quality_gates', environment: 'production', version: 6, status: 'validated', updatedBy: 'QA Lead', updatedAt: '2026-12-03', summary: 'ADR-0004 verbatim quote match 100%; contradiction clamp <= 0.45', configJson: { requireVerbatimCitation: true, contradictionCeiling: 0.45 } },
+    { id: 'sv-7', surface: 'evals_quality_gates', environment: 'production', version: 6, status: 'validated', updatedBy: 'QA Lead', updatedAt: '2026-12-03', summary: 'Evidence Policy verbatim quote match 100%; contradiction clamp <= 0.45', configJson: { requireVerbatimCitation: true, contradictionCeiling: 0.45 } },
     { id: 'sv-8', surface: 'dust_mcp_gateway', environment: 'production', version: 11, status: 'published', updatedBy: 'Tony Walteur', updatedAt: '2026-12-04', summary: 'Streamable HTTP /mcp + SSE; session pinned to API keyId (max 500)', configJson: { maxSessions: 500, sessionTtlHours: 2, salesToolkitsScope: 'read' } },
   ],
   invocations: [
@@ -607,3 +607,52 @@ export const PREVIEW_SIGNATURE: PublicSignatureEnvelope = {
     'Governed by the laws of France (Paris Commercial Court jurisdiction).',
   ],
 };
+
+export const PREVIEW_SYSTEM_POSTURE = {
+  deploymentMode: 'saas_pooled' as const,
+  rlsEnforced: true,
+  isolationTier: 'Row-Level Security Enforced',
+  externalEgressBlocked: false,
+  encryptionVersion: 'enc:v2',
+  tenantName: 'Polo PreSales Europe',
+  currentUserId: 101,
+  currentUserName: 'Claire Moreau',
+};
+
+export const PREVIEW_APPROVALS = [
+  {
+    id: 'apr-201',
+    actionType: 'serum.publish_prod',
+    status: 'pending' as const,
+    summary: 'Promote Model Router v12 to Production',
+    reason: 'Validated sovereign fallback policy & daily AI spend cap for Q4 bids.',
+    makerUserId: 101,
+    makerName: 'Claire Moreau',
+    payloadSha256: '7f9e2b11c8a40d3e5b9c44120a18f3d0',
+    payloadPreview: { surface: 'model_router', version: 12, environment: 'production' },
+    createdAt: '2026-12-24T11:20:00Z',
+    expiresAt: '2026-12-25T11:20:00Z',
+  },
+  {
+    id: 'apr-202',
+    actionType: 'gdpr.erasure',
+    status: 'pending' as const,
+    summary: 'GDPR Art. 17 Subject Erasure (DPO #2026-104)',
+    reason: 'Verified data subject erasure mandate signed by DPO legal desk.',
+    makerUserId: 204,
+    makerName: 'Nadia Benali',
+    payloadSha256: '3c14d9e8a2017b54f1108e2ca9812b70',
+    payloadPreview: { subjectMasked: 'j***@external-client.eu', ticket: 'GDPR-2026-104' },
+    createdAt: '2026-12-24T13:05:00Z',
+    expiresAt: '2026-12-25T13:05:00Z',
+  },
+];
+
+export const PREVIEW_AUDIT_CHAIN_RESULT = {
+  valid: true,
+  checkedCount: 1482,
+  headHash: '9f4a82c1d07e4b2aa194c7f08e31d845c21e',
+  verifiedAt: '2026-12-25T09:00:00Z',
+  detail: 'All sequential SHA-256 links verified from genesis to head.',
+};
+

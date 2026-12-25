@@ -1,16 +1,88 @@
 .o_polo_cockpit {
-    --polo-emerald: #006b4f;
-    --polo-emerald-soft: rgba(0, 107, 79, 0.12);
-    --polo-emerald-border: rgba(0, 107, 79, 0.28);
-    --polo-surface: var(--o-view-background-color, #ffffff);
+    /* Canonical Operate-Mode Tokens — Light Theme (WCAG 2.2 AA >= 5.2:1 verified) */
+    --polo-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --polo-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    --polo-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+    --polo-brand-fill: #006b4f; /* white on fill = 6.53:1 */
+    --polo-brand-fill-hover: #005a42;
+    --polo-brand-fg: #006b4f; /* 5.65:1 on tint */
+    --polo-brand-soft: #e3f2ec;
+    --polo-brand-border: rgba(0, 107, 79, 0.28);
+
+    --polo-info-fg: #1d4ed8;
+    --polo-info-soft: #e8f0fe;
+    --polo-info-border: rgba(29, 78, 216, 0.28);
+
+    --polo-warn-fg: #8a5a00; /* 5.28:1 on #fbf1dc (fixed from 4.33:1) */
+    --polo-warn-soft: #fbf1dc;
+    --polo-warn-border: rgba(138, 90, 0, 0.32);
+
+    --polo-danger-fg: #b82032; /* 5.56:1 on #fbe5e8 */
+    --polo-danger-soft: #fbe5e8;
+    --polo-danger-border: rgba(184, 32, 50, 0.32);
+
+    --polo-surface: var(--o-view-background-color, #fafafa);
     --polo-card-bg: var(--o-cc1-bg, #ffffff);
-    --polo-muted-bg: rgba(128, 128, 128, 0.06);
+    --polo-soft-bg: rgba(128, 128, 128, 0.05);
+    --polo-hover-bg: rgba(128, 128, 128, 0.09);
+    --polo-skeleton-bg: rgba(128, 128, 128, 0.14);
     --polo-border: rgba(128, 128, 128, 0.22);
+    --polo-border-subtle: rgba(128, 128, 128, 0.14);
+    --polo-text-muted: #5c5c5c;
+    --polo-radius-outer: 12px;
+    --polo-radius-inner: 8px;
+    --polo-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03);
+    --polo-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.06);
 
     height: 100%;
     overflow-y: auto;
     padding: 24px;
     background: var(--polo-surface);
+    caret-color: var(--polo-brand-fg);
+
+    ::selection {
+        background: var(--polo-brand-soft);
+        color: var(--polo-brand-fg);
+    }
+
+    a,
+    button {
+        text-underline-offset: 3px;
+    }
+
+    /* Odoo Dark Mode & OS Dark Scheme Parity (all badge contrasts >= 6.0:1) */
+    @media (prefers-color-scheme: dark) {
+        --polo-brand-fill: #00805e;
+        --polo-brand-fill-hover: #009a71;
+        --polo-brand-fg: #3fbe93; /* 6.34:1 on tint */
+        --polo-brand-soft: rgba(63, 190, 147, 0.18);
+        --polo-brand-border: rgba(63, 190, 147, 0.36);
+
+        --polo-info-fg: #93c5fd; /* >= 7.5:1 on tint */
+        --polo-info-soft: rgba(59, 130, 246, 0.18);
+        --polo-info-border: rgba(147, 197, 253, 0.35);
+
+        --polo-warn-fg: #fcd34d; /* >= 8.2:1 on tint */
+        --polo-warn-soft: rgba(251, 191, 36, 0.16);
+        --polo-warn-border: rgba(252, 211, 77, 0.35);
+
+        --polo-danger-fg: #fda4af; /* >= 6.8:1 on tint */
+        --polo-danger-soft: rgba(251, 113, 133, 0.18);
+        --polo-danger-border: rgba(253, 164, 175, 0.36);
+
+        --polo-text-muted: #a1a1aa;
+        --polo-skeleton-bg: rgba(255, 255, 255, 0.09);
+        --polo-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
+    }
+
+    /* Tabular numerals across every KPI, currency, score, percentage, and date */
+    .o_polo_num,
+    .o_polo_kpi_value,
+    .o_polo_stage_total,
+    td.text-end {
+        font-variant-numeric: tabular-nums;
+    }
 
     .o_polo_header {
         display: flex;
@@ -25,42 +97,178 @@
 
     .o_polo_title {
         margin: 0;
-        font-size: 1.5rem;
+        font-size: 1.45rem;
         font-weight: 700;
         letter-spacing: -0.02em;
     }
 
+    .o_polo_icon {
+        width: 15px;
+        height: 15px;
+        flex-shrink: 0;
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+
+    .o_polo_icon_sm {
+        width: 13px;
+        height: 13px;
+    }
+
+    /* Semantic Pills & Badges */
     .o_polo_badge {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         padding: 3px 10px;
         border-radius: 999px;
-        font-size: 0.76rem;
+        font-size: 0.75rem;
         font-weight: 600;
-        background: var(--polo-emerald-soft);
-        color: var(--polo-emerald);
-        border: 1px solid var(--polo-emerald-border);
+        line-height: 1.3;
+        background: var(--polo-brand-soft);
+        color: var(--polo-brand-fg);
+        border: 1px solid var(--polo-brand-border);
+        white-space: nowrap;
     }
 
     .o_polo_badge_info {
-        background: rgba(37, 99, 235, 0.12);
-        color: #1d4ed8;
-        border-color: rgba(37, 99, 235, 0.3);
+        background: var(--polo-info-soft);
+        color: var(--polo-info-fg);
+        border-color: var(--polo-info-border);
     }
 
     .o_polo_badge_warn {
-        background: rgba(217, 119, 6, 0.14);
-        color: #b45309;
-        border-color: rgba(217, 119, 6, 0.35);
+        background: var(--polo-warn-soft);
+        color: var(--polo-warn-fg);
+        border-color: var(--polo-warn-border);
     }
 
     .o_polo_badge_danger {
-        background: rgba(220, 38, 38, 0.14);
-        color: #b91c1c;
-        border-color: rgba(220, 38, 38, 0.35);
+        background: var(--polo-danger-soft);
+        color: var(--polo-danger-fg);
+        border-color: var(--polo-danger-border);
     }
 
+    .o_polo_badge_neutral {
+        background: var(--polo-soft-bg);
+        color: var(--polo-text-muted);
+        border-color: var(--polo-border);
+    }
+
+    /* Pressable Control Physics (emil-design-eng) */
+    .o_polo_pressable,
+    .o_polo_tab_btn,
+    .o_polo_kpi_btn,
+    .o_polo_feature_card,
+    .o_polo_posture_trigger,
+    .o_polo_cmd_trigger,
+    .btn {
+        transition:
+            transform 140ms var(--polo-ease-out),
+            background-color 150ms var(--polo-ease-out),
+            border-color 150ms var(--polo-ease-out),
+            color 150ms var(--polo-ease-out);
+
+        &:active:not(:disabled) {
+            transform: scale(0.97);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--polo-brand-fg);
+            outline-offset: 2px;
+        }
+    }
+
+    /* Tenant Isolation & Deployment Posture Pill + Origin-Anchored Popover */
+    .o_polo_posture_wrap {
+        position: relative;
+        display: inline-flex;
+    }
+
+    .o_polo_posture_trigger {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        cursor: pointer;
+        border: 1px solid var(--polo-brand-border);
+        background: var(--polo-brand-soft);
+        color: var(--polo-brand-fg);
+
+        &.is-airgap {
+            border-color: var(--polo-brand-border);
+            background: var(--polo-brand-soft);
+            color: var(--polo-brand-fg);
+        }
+
+        &.is-silo {
+            border-color: var(--polo-info-border);
+            background: var(--polo-info-soft);
+            color: var(--polo-info-fg);
+        }
+
+        &.is-pooled {
+            border-color: var(--polo-border);
+            background: var(--polo-soft-bg);
+            color: inherit;
+        }
+    }
+
+    .o_polo_popover {
+        position: absolute;
+        top: calc(100% + 6px);
+        left: 0;
+        z-index: 40;
+        width: 320px;
+        padding: 14px;
+        border-radius: var(--polo-radius-outer);
+        border: 1px solid var(--polo-border);
+        background: var(--polo-card-bg);
+        box-shadow: var(--polo-shadow-lg);
+        transform-origin: top left;
+        animation: o_polo_pop_in 150ms var(--polo-ease-out) both;
+    }
+
+    @keyframes o_polo_pop_in {
+        from {
+            opacity: 0;
+            transform: scale(0.96);
+        }
+        to {
+            opacity: 1;
+            transform: scale(1);
+        }
+    }
+
+    .o_polo_cmd_trigger {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        border-radius: var(--polo-radius-inner);
+        border: 1px solid var(--polo-border);
+        background: var(--polo-card-bg);
+        color: inherit;
+        font-size: 0.8rem;
+        cursor: pointer;
+    }
+
+    .o_polo_kbd {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.7rem;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: var(--polo-soft-bg);
+        border: 1px solid var(--polo-border);
+    }
+
+    /* Navigation Tabs */
     .o_polo_tabs {
         display: flex;
         flex-wrap: wrap;
@@ -69,29 +277,36 @@
     }
 
     .o_polo_tab_btn {
-        padding: 8px 14px;
-        border-radius: 8px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 13px;
+        border-radius: var(--polo-radius-inner);
         border: 1px solid var(--polo-border);
         background: transparent;
-        font-size: 0.9rem;
+        color: inherit;
+        font-size: 0.875rem;
         font-weight: 600;
         cursor: pointer;
-        transition: background-color 0.15s ease, border-color 0.15s ease;
-
-        &:hover {
-            background: var(--polo-muted-bg);
-        }
-
-        &:focus-visible {
-            outline: 2px solid var(--polo-emerald);
-            outline-offset: 2px;
-        }
 
         &.is-active {
-            background: var(--polo-emerald);
+            background: var(--polo-brand-fill);
             color: #ffffff;
-            border-color: var(--polo-emerald);
+            border-color: var(--polo-brand-fill);
         }
+    }
+
+    .o_polo_tab_count {
+        font-variant-numeric: tabular-nums;
+        font-size: 0.72rem;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(128, 128, 128, 0.16);
+    }
+
+    .o_polo_tab_btn.is-active .o_polo_tab_count {
+        background: rgba(255, 255, 255, 0.22);
+        color: #ffffff;
     }
 
     .o_polo_launcher_bar {
@@ -101,25 +316,49 @@
         align-items: center;
     }
 
+    /* KPI Grid (Concentric Buttons, 0-CLS Matched Skeleton Height) */
     .o_polo_kpi_grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
         gap: 14px;
         margin-bottom: 24px;
     }
 
     .o_polo_card {
         border: 1px solid var(--polo-border);
-        border-radius: 12px;
+        border-radius: var(--polo-radius-outer);
         padding: 16px;
         background: var(--polo-card-bg);
+        box-shadow: var(--polo-shadow-sm);
+    }
+
+    .o_polo_kpi_btn {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        text-align: start;
+        width: 100%;
+        min-height: 88px;
+        border: 1px solid var(--polo-border);
+        border-radius: var(--polo-radius-outer);
+        padding: 16px;
+        background: var(--polo-card-bg);
+        color: inherit;
+        box-shadow: var(--polo-shadow-sm);
+        cursor: pointer;
+    }
+
+    .o_polo_kpi_static {
+        min-height: 88px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
     }
 
     .o_polo_kpi_label {
         font-size: 0.75rem;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        opacity: 0.72;
+        font-weight: 600;
+        color: var(--polo-text-muted);
         margin-bottom: 6px;
     }
 
@@ -129,9 +368,10 @@
         line-height: 1.2;
     }
 
+    /* Pipeline Bars — GPU Composited scaleX (zero layout thrash) */
     .o_polo_stage_row {
         display: grid;
-        grid-template-columns: 180px 1fr 130px;
+        grid-template-columns: 185px 1fr 130px;
         align-items: center;
         gap: 12px;
         margin-bottom: 10px;
@@ -140,18 +380,26 @@
     .o_polo_stage_track {
         height: 10px;
         border-radius: 999px;
-        background: var(--polo-muted-bg);
+        background: var(--polo-soft-bg);
         overflow: hidden;
     }
 
     .o_polo_stage_fill {
+        width: 100%;
         height: 100%;
         border-radius: 999px;
-        background: var(--polo-emerald);
+        background: var(--polo-brand-fill);
+        transform-origin: left center;
+        transition: transform 220ms var(--polo-ease-out);
     }
 
     .o_polo_table_row_click {
         cursor: pointer;
+
+        &:focus-visible {
+            outline: 2px solid var(--polo-brand-fg);
+            outline-offset: -2px;
+        }
     }
 
     .o_polo_split_grid {
@@ -160,43 +408,290 @@
         gap: 20px;
     }
 
+    /* Flat Divider List (Replaces Nested Bordered Cards) */
+    .o_polo_divider_list > .o_polo_list_item {
+        padding: 12px 0;
+        border-bottom: 1px solid var(--polo-border-subtle);
+
+        &:first-child {
+            padding-top: 0;
+        }
+
+        &:last-child {
+            padding-bottom: 0;
+            border-bottom: none;
+        }
+    }
+
     .o_polo_search_input {
         min-width: 260px;
     }
 
+    /* Concentric Feature Grid inside Outer 12px Card with 16px Padding */
     .o_polo_feature_grid {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-        gap: 12px;
+        gap: 10px;
     }
 
     .o_polo_feature_card {
         display: block;
         width: 100%;
         padding: 12px;
-        border-radius: 10px;
-        border: 1px solid var(--polo-border);
-        background: transparent;
+        border-radius: var(--polo-radius-inner);
+        border: 1px solid var(--polo-border-subtle);
+        background: var(--polo-soft-bg);
         color: inherit;
         cursor: pointer;
-        transition: border-color 0.15s ease, background-color 0.15s ease;
-
-        &:hover {
-            border-color: var(--polo-emerald);
-            background: var(--polo-muted-bg);
-        }
-
-        &:focus-visible {
-            outline: 2px solid var(--polo-emerald);
-            outline-offset: 2px;
-        }
     }
 
     .o_polo_code {
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 0.82rem;
+        font-size: 0.8rem;
         padding: 2px 6px;
         border-radius: 4px;
-        background: var(--polo-muted-bg);
+        background: var(--polo-soft-bg);
     }
+
+    .o_polo_empty {
+        padding: 24px 16px;
+        text-align: center;
+        color: var(--polo-text-muted);
+        border: 1px dashed var(--polo-border);
+        border-radius: var(--polo-radius-inner);
+    }
+
+    /* 0-CLS Geometry-Matched Skeletons */
+    .o_polo_skeleton {
+        display: block;
+        border-radius: 6px;
+        background: var(--polo-skeleton-bg);
+        animation: o_polo_pulse 1.4s var(--polo-ease-in-out) infinite;
+    }
+
+    @keyframes o_polo_pulse {
+        0%,
+        100% {
+            opacity: 0.55;
+        }
+        50% {
+            opacity: 1;
+        }
+    }
+
+    /* Poka-Yoke Separation of Duties Inline Notice */
+    .o_polo_sod_notice {
+        font-size: 0.76rem;
+        color: var(--polo-warn-fg);
+        background: var(--polo-warn-soft);
+        border: 1px solid var(--polo-warn-border);
+        border-radius: var(--polo-radius-inner);
+        padding: 6px 10px;
+        margin-top: 8px;
+    }
+
+    /* Timed Undo & Status Toaster (Interruptible CSS Transitions) */
+    .o_polo_toaster {
+        position: fixed;
+        right: 20px;
+        bottom: 20px;
+        z-index: 1060;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-width: 420px;
+        width: calc(100vw - 40px);
+        pointer-events: none;
+    }
+
+    .o_polo_toast {
+        pointer-events: auto;
+        border-radius: var(--polo-radius-outer);
+        border: 1px solid var(--polo-border);
+        background: var(--polo-card-bg);
+        box-shadow: var(--polo-shadow-lg);
+        padding: 12px 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 0.84rem;
+        transition:
+            transform 220ms var(--polo-ease-out),
+            opacity 220ms var(--polo-ease-out);
+        animation: o_polo_toast_in 220ms var(--polo-ease-out) both;
+
+        &.is-danger {
+            border-color: var(--polo-danger-border);
+            background: var(--polo-danger-soft);
+            color: var(--polo-danger-fg);
+        }
+
+        &.is-success {
+            border-color: var(--polo-brand-border);
+        }
+
+        &.is-warning {
+            border-color: var(--polo-warn-border);
+        }
+    }
+
+    @keyframes o_polo_toast_in {
+        from {
+            opacity: 0;
+            transform: translateY(12px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+
+    /* 0ms Instant ⌘K Command Palette (Frequency-Gated: Zero Open/Close Animation) */
+    .o_polo_palette_backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 1070;
+        background: rgba(0, 0, 0, 0.45);
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        padding: 72px 16px 16px;
+    }
+
+    .o_polo_palette_dialog {
+        width: 100%;
+        max-width: 560px;
+        border-radius: var(--polo-radius-outer);
+        border: 1px solid var(--polo-border);
+        background: var(--polo-card-bg);
+        box-shadow: var(--polo-shadow-lg);
+        overflow: hidden;
+    }
+
+    .o_polo_palette_head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 14px;
+        border-bottom: 1px solid var(--polo-border);
+    }
+
+    .o_polo_palette_input {
+        flex: 1;
+        border: none;
+        background: transparent;
+        color: inherit;
+        font-size: 0.92rem;
+        outline: none;
+    }
+
+    .o_polo_palette_list {
+        max-height: 340px;
+        overflow-y: auto;
+        padding: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .o_polo_palette_item {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 9px 12px;
+        border-radius: var(--polo-radius-inner);
+        border: 1px solid transparent;
+        background: transparent;
+        color: inherit;
+        text-align: start;
+        font-size: 0.84rem;
+        cursor: pointer;
+
+        &.is-selected {
+            background: var(--polo-brand-soft);
+            color: var(--polo-brand-fg);
+            border-color: var(--polo-brand-border);
+        }
+    }
+
+    /* Touch-Safe Hover Media Query (Prevents Sticky Touch Hover States) */
+    @media (hover: hover) and (pointer: fine) {
+        .o_polo_tab_btn:not(.is-active):hover,
+        .o_polo_cmd_trigger:hover {
+            background: var(--polo-hover-bg);
+        }
+
+        .o_polo_kpi_btn:hover,
+        .o_polo_feature_card:hover {
+            border-color: var(--polo-brand-fg);
+            background: var(--polo-hover-bg);
+        }
+
+        .o_polo_table_row_click:hover {
+            background: var(--polo-hover-bg);
+        }
+
+        .o_polo_palette_item:not(.is-selected):hover {
+            background: var(--polo-hover-bg);
+        }
+    }
+
+    /* Nuanced Reduced Motion: Disable Movement/Pulse, Keep Opacity & Color Feedback */
+    @media (prefers-reduced-motion: reduce) {
+        .o_polo_skeleton,
+        .o_polo_popover,
+        .o_polo_toast {
+            animation: none;
+        }
+
+        .o_polo_skeleton {
+            opacity: 0.7;
+        }
+
+        .o_polo_pressable,
+        .o_polo_tab_btn,
+        .o_polo_kpi_btn,
+        .o_polo_feature_card,
+        .o_polo_posture_trigger,
+        .o_polo_cmd_trigger,
+        .o_polo_stage_fill,
+        .o_polo_popover,
+        .o_polo_toast,
+        .btn {
+            transition: opacity 150ms ease, background-color 150ms ease, border-color 150ms ease;
+
+            &:active:not(:disabled) {
+                transform: none;
+            }
+        }
+    }
+}
+
+/* Explicit Odoo 18 Dark Theme Class Hook (when user toggles Odoo dark theme on light OS) */
+.o_dark .o_polo_cockpit,
+[data-color-scheme="dark"] .o_polo_cockpit {
+    --polo-brand-fill: #00805e;
+    --polo-brand-fill-hover: #009a71;
+    --polo-brand-fg: #3fbe93;
+    --polo-brand-soft: rgba(63, 190, 147, 0.18);
+    --polo-brand-border: rgba(63, 190, 147, 0.36);
+
+    --polo-info-fg: #93c5fd;
+    --polo-info-soft: rgba(59, 130, 246, 0.18);
+    --polo-info-border: rgba(147, 197, 253, 0.35);
+
+    --polo-warn-fg: #fcd34d;
+    --polo-warn-soft: rgba(251, 191, 36, 0.16);
+    --polo-warn-border: rgba(252, 211, 77, 0.35);
+
+    --polo-danger-fg: #fda4af;
+    --polo-danger-soft: rgba(251, 113, 133, 0.18);
+    --polo-danger-border: rgba(253, 164, 175, 0.36);
+
+    --polo-text-muted: #a1a1aa;
+    --polo-skeleton-bg: rgba(255, 255, 255, 0.09);
+    --polo-shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
 }

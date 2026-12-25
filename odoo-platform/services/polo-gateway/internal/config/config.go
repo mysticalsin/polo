@@ -72,6 +72,13 @@ type Config struct {
 	AllowedRedirectHosts    []string
 	LegacyDoublePrefixAlias bool
 	SerumEnvironment        string // dev | staging | production
+	DeploymentMode          string // saas_pooled | saas_silo | onprem_airgapped
+	RLSEnabled              bool
+	RequireDualControl      bool
+	AllowNonEuLLM           bool
+	AirgapAllowedCIDRs      []string
+	AirgapAllowedHosts      []string
+	AICostCapDailyMicros    int64
 	HTTPReadTimeout         time.Duration
 	HTTPWriteTimeout        time.Duration
 	HTTPIdleTimeout         time.Duration
@@ -161,6 +168,25 @@ func LoadFromLookup(lookup func(string) (string, bool)) (*Config, error) {
 		}
 	}
 
+	deployMode := strings.ToLower(getDefault("saas_pooled", "POLO_DEPLOYMENT_MODE"))
+	if deployMode != "saas_pooled" && deployMode != "saas_silo" && deployMode != "onprem_airgapped" {
+		deployMode = "saas_pooled"
+	}
+	var aiCostCap int64
+	if rawCap := get("POLO_AI_COST_CAP_DAILY_MICROS"); rawCap != "" {
+		if parsed, err := strconv.ParseInt(rawCap, 10, 64); err == nil && parsed >= 0 {
+			aiCostCap = parsed
+		}
+	}
+	airgapCIDRs := splitCSV(get("POLO_AIRGAP_ALLOWED_CIDRS"))
+	if len(airgapCIDRs) == 0 && deployMode == "onprem_airgapped" {
+		airgapCIDRs = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+	}
+	airgapHosts := splitCSV(get("POLO_AIRGAP_ALLOWED_HOSTS"))
+	if len(airgapHosts) == 0 && deployMode == "onprem_airgapped" {
+		airgapHosts = []string{"ollama", "vllm", "hindsight", "odoo", "polo-engine", "polo-ai", "polo-gateway"}
+	}
+
 	cfg := &Config{
 		Environment:             env,
 		APIListenAddr:           apiAddr,
@@ -201,6 +227,13 @@ func LoadFromLookup(lookup func(string) (string, bool)) (*Config, error) {
 		AllowedRedirectHosts:    splitCSV(get("ALLOWED_REDIRECT_HOSTS")),
 		LegacyDoublePrefixAlias: getBool(false, "POLO_LEGACY_DOUBLE_PREFIX_ALIAS"),
 		SerumEnvironment:        serumEnv,
+		DeploymentMode:          deployMode,
+		RLSEnabled:              getBool(env == "production", "POLO_RLS_ENABLED"),
+		RequireDualControl:      getBool(deployMode == "onprem_airgapped" || deployMode == "saas_silo", "POLO_REQUIRE_DUAL_CONTROL"),
+		AllowNonEuLLM:           getBool(false, "POLO_ALLOW_NON_EU_LLM"),
+		AirgapAllowedCIDRs:      airgapCIDRs,
+		AirgapAllowedHosts:      airgapHosts,
+		AICostCapDailyMicros:    aiCostCap,
 		HTTPReadTimeout:         30 * time.Second,
 		HTTPWriteTimeout:        120 * time.Second,
 		HTTPIdleTimeout:         90 * time.Second,
@@ -223,6 +256,11 @@ func LoadFromLookup(lookup func(string) (string, bool)) (*Config, error) {
 // IsProduction returns true for production and staging runtimes (fail-closed).
 func (c *Config) IsProduction() bool {
 	return c.Environment == "production" || c.Environment == "staging"
+}
+
+// IsAirgapped returns true when POLO_DEPLOYMENT_MODE=onprem_airgapped.
+func (c *Config) IsAirgapped() bool {
+	return strings.EqualFold(strings.TrimSpace(c.DeploymentMode), "onprem_airgapped")
 }
 
 // IsInsecureSecret detects missing, short, weak default, or all-zero / single-character secrets (SEC-02).

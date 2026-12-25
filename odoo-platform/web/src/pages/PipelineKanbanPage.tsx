@@ -1,21 +1,29 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowRight, Kanban, List, Sparkles, Swords, Trophy, Users } from 'lucide-react';
-import { odooDeepLink, poloApi } from '../lib/api';
+import { odooDeepLink, poloApi, usePoloQuery } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { formatMicros, sumMicros, toBigIntMicros } from '../lib/micros';
 import { PIPELINE_STAGES, type OpportunityRecord, type StageKey } from '../lib/types';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { RecordSheet } from '../components/RecordSheet';
 import { ErrorState, LoadingState, NdaTierBadge, StatusBadge } from '../components/StateViews';
+import { useToast } from '../components/Toaster';
 
 export const PipelineKanbanPage: React.FC = () => {
   const { t, locale } = useI18n();
+  const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [opportunities, setOpportunities] = useState<OpportunityRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    data: opportunitiesData,
+    setData: setOpportunitiesData,
+    loading,
+    error,
+    reload,
+  } = usePoloQuery('pipeline', (signal) => poloApi.getOpportunities(signal));
+
+  const opportunities = opportunitiesData ?? [];
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [sheetTab, setSheetTab] = useState<'overview' | 'decision_unit' | 'competitors' | 'win_loss'>('overview');
@@ -35,23 +43,6 @@ export const PipelineKanbanPage: React.FC = () => {
     setSearchParams(next, { replace: true });
   };
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const list = await poloApi.getOpportunities();
-      setOpportunities(list);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load pipeline');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return opportunities.filter((opp) => {
@@ -66,15 +57,20 @@ export const PipelineKanbanPage: React.FC = () => {
     [opportunities, selectedOppId],
   );
 
-  const handleStageTransition = async (opp: OpportunityRecord, nextStage: StageKey) => {
+  const handleStageTransition = async (
+    opp: OpportunityRecord,
+    nextStage: StageKey,
+    isUndo = false,
+  ) => {
     if (opp.stageKey === nextStage) return;
     const prevStage = opp.stageKey;
+    const prevProb = opp.probability;
     const nextMeta = PIPELINE_STAGES.find((s) => s.key === nextStage);
     setMutatingId(opp.id);
     setMutationError(null);
 
-    setOpportunities((prev) =>
-      prev.map((item) =>
+    setOpportunitiesData((prev) =>
+      (prev ?? []).map((item) =>
         item.id === opp.id
           ? { ...item, stageKey: nextStage, probability: nextMeta?.probability ?? item.probability }
           : item,
@@ -83,14 +79,28 @@ export const PipelineKanbanPage: React.FC = () => {
 
     try {
       await poloApi.transitionOpportunityStage(opp.id, nextStage);
+      if (!isUndo) {
+        toast.success(`Moved ${opp.oppCode} to ${nextMeta?.label ?? nextStage}.`, {
+          undoLabel: 'Undo Move',
+          durationMs: 5000,
+          onUndo: () => {
+            void handleStageTransition(
+              { ...opp, stageKey: nextStage, probability: nextMeta?.probability ?? opp.probability },
+              prevStage,
+              true,
+            );
+          },
+        });
+      }
     } catch (err) {
-      // Revert optimistic transition on error
-      setOpportunities((prev) =>
-        prev.map((item) =>
-          item.id === opp.id ? { ...item, stageKey: prevStage, probability: opp.probability } : item,
+      setOpportunitiesData((prev) =>
+        (prev ?? []).map((item) =>
+          item.id === opp.id ? { ...item, stageKey: prevStage, probability: prevProb } : item,
         ),
       );
-      setMutationError(err instanceof Error ? err.message : 'Stage transition failed');
+      const msg = err instanceof Error ? err.message : 'Stage transition failed';
+      setMutationError(msg);
+      toast.error(msg);
     } finally {
       setMutatingId(null);
     }
@@ -139,7 +149,7 @@ export const PipelineKanbanPage: React.FC = () => {
     },
     {
       key: 'winProbabilityMl',
-      header: 'ML Win Prob.',
+      header: 'Win Prob.',
       align: 'end',
       sortValue: (row) => row.winProbabilityMl,
       render: (row) => <span className="tabular-nums">{row.winProbabilityMl.toFixed(1)}%</span>,
@@ -152,8 +162,8 @@ export const PipelineKanbanPage: React.FC = () => {
     },
   ];
 
-  if (loading) return <LoadingState label={t('common.loading')} />;
-  if (error) return <ErrorState message={error} onRetry={() => void load()} />;
+  if (loading && opportunities.length === 0) return <LoadingState label={t('common.loading')} variant="kanban" />;
+  if (error) return <ErrorState message={error} onRetry={() => void reload()} />;
 
   return (
     <div className="space-y-6">
@@ -161,7 +171,7 @@ export const PipelineKanbanPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">{t('pipeline.title')}</h1>
           <p className="text-sm mt-1" style={{ color: 'var(--fg-secondary)' }}>
-            7 canonical stages (s1_lead → closed_lost) · exact 64-bit value_micros · URL-synced Opportunity 360° drawer
+            7-stage qualification board with instant deal inspection drawer
           </p>
         </div>
 
@@ -192,7 +202,7 @@ export const PipelineKanbanPage: React.FC = () => {
               type="button"
               onClick={() => updateParam('view', null)}
               aria-pressed={viewMode === 'kanban'}
-              className="px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
+              className="polo-pressable px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
               style={{
                 backgroundColor: viewMode === 'kanban' ? 'var(--brand-primary)' : 'var(--surface-card)',
                 color: viewMode === 'kanban' ? 'var(--fg-on-brand)' : 'var(--fg-primary)',
@@ -205,7 +215,7 @@ export const PipelineKanbanPage: React.FC = () => {
               type="button"
               onClick={() => updateParam('view', 'list')}
               aria-pressed={viewMode === 'list'}
-              className="px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
+              className="polo-pressable px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
               style={{
                 backgroundColor: viewMode === 'list' ? 'var(--brand-primary)' : 'var(--surface-card)',
                 color: viewMode === 'list' ? 'var(--fg-on-brand)' : 'var(--fg-primary)',
@@ -243,7 +253,7 @@ export const PipelineKanbanPage: React.FC = () => {
               <section
                 key={stage.key}
                 aria-label={stage.label}
-                className="polo-card p-3 flex flex-col gap-3 min-w-[240px]"
+                className="rounded-xl p-3 flex flex-col gap-2.5 min-w-[240px]"
                 style={{ backgroundColor: 'var(--surface-soft)' }}
               >
                 <header className="flex items-center justify-between gap-2 pb-2 border-b" style={{ borderColor: 'var(--border-default)' }}>
@@ -253,7 +263,9 @@ export const PipelineKanbanPage: React.FC = () => {
                       {formatMicros(stageTotal, { currency: 'EUR', locale, compact: true })}
                     </div>
                   </div>
-                  <StatusBadge tone="neutral">{stageOpps.length}</StatusBadge>
+                  <StatusBadge tone="neutral" className="tabular-nums">
+                    {stageOpps.length}
+                  </StatusBadge>
                 </header>
 
                 <div className="space-y-2.5 flex-1">
@@ -265,7 +277,12 @@ export const PipelineKanbanPage: React.FC = () => {
                     stageOpps.map((opp) => (
                       <article
                         key={opp.id}
-                        className="polo-card p-3 space-y-2 transition-shadow hover:shadow-md"
+                        className="rounded-lg border p-3 space-y-2"
+                        style={{
+                          backgroundColor: 'var(--surface-card)',
+                          borderColor: 'var(--border-default)',
+                          boxShadow: 'var(--shadow-xs)',
+                        }}
                       >
                         <div className="flex items-center justify-between gap-1">
                           <button
@@ -279,7 +296,7 @@ export const PipelineKanbanPage: React.FC = () => {
                             {opp.oppCode}
                           </button>
                           <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--fg-secondary)' }}>
-                            ML {opp.winProbabilityMl.toFixed(0)}%
+                            Win {opp.winProbabilityMl.toFixed(0)}%
                           </span>
                         </div>
 
@@ -331,7 +348,7 @@ export const PipelineKanbanPage: React.FC = () => {
         </div>
       )}
 
-      {/* URL-bound <Sheet> Opportunity 360° Drawer */}
+      {/* URL-bound Slide-Over Opportunity 360° Drawer */}
       <RecordSheet
         open={Boolean(selectedOpp)}
         onClose={() => updateParam('opp', null)}
@@ -347,17 +364,17 @@ export const PipelineKanbanPage: React.FC = () => {
         {selectedOpp && (
           <div className="space-y-5">
             <div className="grid grid-cols-3 gap-3">
-              <div className="p-3 rounded-lg border" style={{ borderColor: 'var(--border-default)' }}>
-                <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>Exact Deal Value</div>
+              <div className="polo-subpanel p-3">
+                <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>Deal Value</div>
                 <div className="text-sm font-semibold tabular-nums mt-0.5">
                   {formatMicros(selectedOpp.valueMicros, { currency: selectedOpp.currency, locale })}
                 </div>
               </div>
-              <div className="p-3 rounded-lg border" style={{ borderColor: 'var(--border-default)' }}>
-                <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>ML Win Prob.</div>
+              <div className="polo-subpanel p-3">
+                <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>Win Probability</div>
                 <div className="text-sm font-semibold tabular-nums mt-0.5">{selectedOpp.winProbabilityMl.toFixed(1)}%</div>
               </div>
-              <div className="p-3 rounded-lg border" style={{ borderColor: 'var(--border-default)' }}>
+              <div className="polo-subpanel p-3">
                 <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>Bid/No-Bid Score</div>
                 <div className="text-sm font-semibold tabular-nums mt-0.5">
                   {selectedOpp.bidScore !== undefined ? `${selectedOpp.bidScore}/100` : 'Unscored'}
@@ -365,12 +382,11 @@ export const PipelineKanbanPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Sub-tabs inside Opportunity 360° Sheet */}
             <div className="flex flex-wrap gap-1 border-b pb-2" style={{ borderColor: 'var(--border-default)' }} role="tablist">
               {[
                 { id: 'overview', label: 'Overview', icon: Sparkles },
                 { id: 'decision_unit', label: `Decision Unit (${selectedOpp.decisionUnit.length})`, icon: Users },
-                { id: 'competitors', label: `Competitor Radar (${selectedOpp.competitors.length})`, icon: Swords },
+                { id: 'competitors', label: `Competitors (${selectedOpp.competitors.length})`, icon: Swords },
                 { id: 'win_loss', label: 'Win / Loss', icon: Trophy },
               ].map((tab) => {
                 const Icon = tab.icon;
@@ -382,10 +398,10 @@ export const PipelineKanbanPage: React.FC = () => {
                     type="button"
                     aria-selected={active}
                     onClick={() => setSheetTab(tab.id as typeof sheetTab)}
-                    className="px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5"
+                    className="polo-pressable px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5"
                     style={{
                       backgroundColor: active ? 'var(--brand-primary-tint)' : 'transparent',
-                      color: active ? 'var(--brand-primary)' : 'var(--fg-secondary)',
+                      color: active ? 'var(--brand-fg)' : 'var(--fg-secondary)',
                     }}
                   >
                     <Icon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -398,14 +414,14 @@ export const PipelineKanbanPage: React.FC = () => {
             {sheetTab === 'overview' && (
               <div className="space-y-3 text-xs">
                 <div className="flex justify-between py-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <span style={{ color: 'var(--fg-secondary)' }}>Canonical Stage</span>
+                  <span style={{ color: 'var(--fg-secondary)' }}>Pipeline Stage</span>
                   <span className="font-semibold">
                     {PIPELINE_STAGES.find((s) => s.key === selectedOpp.stageKey)?.label}
                   </span>
                 </div>
                 <div className="flex justify-between py-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
-                  <span style={{ color: 'var(--fg-secondary)' }}>Raw Micros (BigInt)</span>
-                  <span className="font-mono">{selectedOpp.valueMicros}</span>
+                  <span style={{ color: 'var(--fg-secondary)' }}>Currency</span>
+                  <span className="font-medium">{selectedOpp.currency}</span>
                 </div>
                 <div className="flex justify-between py-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
                   <span style={{ color: 'var(--fg-secondary)' }}>Country Scope</span>
@@ -418,15 +434,11 @@ export const PipelineKanbanPage: React.FC = () => {
               <div className="space-y-2.5">
                 {selectedOpp.decisionUnit.length === 0 ? (
                   <p className="text-xs" style={{ color: 'var(--fg-secondary)' }}>
-                    No stakeholders mapped yet. Add stakeholders in Odoo polo.decision.unit.
+                    No buying-center stakeholders mapped yet. Add decision makers in Odoo CRM.
                   </p>
                 ) : (
                   selectedOpp.decisionUnit.map((member) => (
-                    <div
-                      key={member.id}
-                      className="p-3 rounded-lg border flex items-center justify-between gap-3"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--surface-soft)' }}
-                    >
+                    <div key={member.id} className="polo-subpanel p-3 flex items-center justify-between gap-3">
                       <div>
                         <div className="text-xs font-semibold">{member.name}</div>
                         <div className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
@@ -463,11 +475,7 @@ export const PipelineKanbanPage: React.FC = () => {
                   </p>
                 ) : (
                   selectedOpp.competitors.map((c) => (
-                    <div
-                      key={c.id}
-                      className="p-3.5 rounded-lg border space-y-2"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--surface-soft)' }}
-                    >
+                    <div key={c.id} className="polo-subpanel p-3.5 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold">
                           {c.name} {c.incumbent ? '(Incumbent)' : ''}
@@ -489,7 +497,7 @@ export const PipelineKanbanPage: React.FC = () => {
             )}
 
             {sheetTab === 'win_loss' && (
-              <div className="p-4 rounded-lg border space-y-2 text-xs" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--surface-soft)' }}>
+              <div className="polo-subpanel p-4 space-y-2 text-xs">
                 {selectedOpp.winLossNote ? (
                   <>
                     <div className="flex items-center justify-between">
@@ -498,8 +506,12 @@ export const PipelineKanbanPage: React.FC = () => {
                         {selectedOpp.winLossNote.outcome.toUpperCase()}
                       </StatusBadge>
                     </div>
-                    <p><strong>Primary Driver:</strong> {selectedOpp.winLossNote.primaryDriver}</p>
-                    <p><strong>Lessons Learned:</strong> {selectedOpp.winLossNote.lessonsLearned}</p>
+                    <p>
+                      <strong>Primary Driver:</strong> {selectedOpp.winLossNote.primaryDriver}
+                    </p>
+                    <p>
+                      <strong>Lessons Learned:</strong> {selectedOpp.winLossNote.lessonsLearned}
+                    </p>
                   </>
                 ) : (
                   <p style={{ color: 'var(--fg-secondary)' }}>

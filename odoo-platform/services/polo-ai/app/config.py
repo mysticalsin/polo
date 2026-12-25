@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+from enum import Enum
 from functools import lru_cache
-from pydantic import BaseModel, Field, model_validator
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 FORBIDDEN_SECRET_SUBSTRINGS = (
     "change-me",
@@ -16,6 +19,57 @@ FORBIDDEN_SECRET_SUBSTRINGS = (
     "insecure",
     "replace-me",
 )
+
+
+class DeploymentMode(str, Enum):
+    """Closed deployment topology mode governing egress isolation and sovereignty."""
+
+    SAAS_POOLED = "saas_pooled"
+    SAAS_SILO = "saas_silo"
+    ONPREM_AIRGAPPED = "onprem_airgapped"
+
+
+def parse_deployment_mode(raw: str | DeploymentMode | None) -> DeploymentMode:
+    """Strictly parse POLO_DEPLOYMENT_MODE (fail-closed ValueError on unknown value)."""
+    if isinstance(raw, DeploymentMode):
+        return raw
+    if raw is None:
+        return DeploymentMode.SAAS_POOLED
+    cleaned = str(raw).strip().lower().replace("-", "_")
+    if not cleaned:
+        return DeploymentMode.SAAS_POOLED
+    try:
+        return DeploymentMode(cleaned)
+    except ValueError as exc:
+        allowed = ", ".join(m.value for m in DeploymentMode)
+        raise ValueError(
+            f"Invalid POLO_DEPLOYMENT_MODE {raw!r}; must be one of: {allowed}."
+        ) from exc
+
+
+def _parse_bool_env(raw: str | None, default: bool = False) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _parse_host_list(raw: Any) -> tuple[str, ...]:
+    if raw is None or raw == "":
+        return ()
+    if isinstance(raw, str):
+        items = raw.split(",")
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = [str(item) for item in raw]
+    else:
+        raise ValueError("airgap_allowed_hosts must be a comma-separated string or list of hostnames.")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        host = item.strip().lower().rstrip(".")
+        if host and host not in seen:
+            seen.add(host)
+            cleaned.append(host)
+    return tuple(cleaned)
 
 
 def _is_weak_secret(value: str) -> bool:
@@ -38,12 +92,19 @@ def is_valid_s2s_secret(value: str | None) -> bool:
 class Settings(BaseModel):
     """Typed environment settings for the polo-ai FastAPI & async worker service."""
 
+    model_config = ConfigDict(extra="forbid")
+
     service_name: str = "polo-ai"
     service_version: str = "0.1.0"
 
     environment: str = Field(default="development")
     polo_ai_host: str = Field(default="0.0.0.0")
     polo_ai_port: int = Field(default=8000, ge=1, le=65535)
+
+    # Deployment sovereignty & egress controls (D6)
+    deployment_mode: DeploymentMode = Field(default=DeploymentMode.SAAS_POOLED)
+    airgap_allowed_hosts: tuple[str, ...] = Field(default=())
+    allow_non_eu_llm: bool = Field(default=False)
 
     # Internal platform dependencies
     polo_engine_url: str = Field(default="http://polo-engine:8090")
@@ -59,7 +120,7 @@ class Settings(BaseModel):
     omniparse_base_url: str = Field(default="")
     omniparse_api_key: str = Field(default="")
 
-    # 5 Direct LLM providers + Dust
+    # 5 Direct LLM providers + local on-prem providers + Dust
     anthropic_api_key: str = Field(default="")
     anthropic_base_url: str = Field(default="https://api.anthropic.com")
     openai_api_key: str = Field(default="")
@@ -69,6 +130,8 @@ class Settings(BaseModel):
     nvidia_nim_api_key: str = Field(default="")
     nvidia_nim_base_url: str = Field(default="https://integrate.api.nvidia.com/v1")
     ollama_base_url: str = Field(default="http://ollama:11434")
+    vllm_base_url: str = Field(default="http://vllm:8000")
+    local_llm_base_url: str = Field(default="http://127.0.0.1:11434")
     gemma_openai_compat: bool = Field(default=False)
     dust_api_key: str = Field(default="")
     dust_workspace_id: str = Field(default="")
@@ -88,11 +151,27 @@ class Settings(BaseModel):
     hindsight_default_max_tokens: int = Field(default=10000, ge=1)
     hindsight_timeout_seconds: float = Field(default=15.0, gt=0.1)
 
-    # Operational limits
+    # Operational limits & bounded LRU cache caps (anti-OOM)
     max_document_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
     extraction_timeout_seconds: float = Field(default=90.0, gt=0.1)
     http_timeout_seconds: float = Field(default=30.0, gt=0.1)
     default_daily_ai_cost_cap_micros: int = Field(default=50_000_000, ge=0)
+    embedding_cache_max_entries: int = Field(default=4096, ge=16)
+    reference_cache_max_orgs: int = Field(default=256, ge=1)
+    reference_cache_max_per_org: int = Field(default=2048, ge=16)
+    rfp_runs_max_entries: int = Field(default=512, ge=8)
+    serum_policy_cache_max_entries: int = Field(default=1024, ge=8)
+    invocation_audit_max_entries: int = Field(default=4096, ge=16)
+
+    @field_validator("deployment_mode", mode="before")
+    @classmethod
+    def _validate_deployment_mode(cls, value: Any) -> DeploymentMode:
+        return parse_deployment_mode(value)
+
+    @field_validator("airgap_allowed_hosts", mode="before")
+    @classmethod
+    def _validate_airgap_hosts(cls, value: Any) -> tuple[str, ...]:
+        return _parse_host_list(value)
 
     @model_validator(mode="after")
     def _sync_s2s_secret_aliases(self) -> Settings:
@@ -115,6 +194,11 @@ class Settings(BaseModel):
         """Return True when Hindsight memory engine URL is configured."""
         return bool(self.hindsight_api_url.strip())
 
+    @property
+    def is_airgapped(self) -> bool:
+        """Return True when running in sovereign on-premises air-gapped deployment mode."""
+        return self.deployment_mode == DeploymentMode.ONPREM_AIRGAPPED
+
     @classmethod
     def from_env(cls) -> Settings:
         """Construct Settings from process environment variables."""
@@ -125,6 +209,9 @@ class Settings(BaseModel):
             environment=raw_env,
             polo_ai_host=os.getenv("POLO_AI_HOST", "0.0.0.0"),
             polo_ai_port=int(raw_port),
+            deployment_mode=parse_deployment_mode(os.getenv("POLO_DEPLOYMENT_MODE")),
+            airgap_allowed_hosts=_parse_host_list(os.getenv("POLO_AIRGAP_ALLOWED_HOSTS", "")),
+            allow_non_eu_llm=_parse_bool_env(os.getenv("POLO_ALLOW_NON_EU_LLM"), default=False),
             polo_engine_url=os.getenv("POLO_ENGINE_URL", "http://polo-engine:8090").rstrip("/"),
             odoo_url=os.getenv("ODOO_URL", "http://odoo:8069").rstrip("/"),
             redis_url=os.getenv("REDIS_URL", ""),
@@ -146,7 +233,9 @@ class Settings(BaseModel):
                 "NVIDIA_NIM_BASE_URL", "https://integrate.api.nvidia.com/v1"
             ).rstrip("/"),
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://ollama:11434").rstrip("/"),
-            gemma_openai_compat=os.getenv("GEMMA_OPENAI_COMPAT", "false").lower() == "true",
+            vllm_base_url=os.getenv("VLLM_BASE_URL", "http://vllm:8000").rstrip("/"),
+            local_llm_base_url=os.getenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434").rstrip("/"),
+            gemma_openai_compat=_parse_bool_env(os.getenv("GEMMA_OPENAI_COMPAT"), default=False),
             dust_api_key=os.getenv("DUST_API_KEY", ""),
             dust_workspace_id=os.getenv("DUST_WORKSPACE_ID", ""),
             dust_base_url=os.getenv("DUST_BASE_URL", "https://dust.tt").rstrip("/"),
@@ -155,7 +244,7 @@ class Settings(BaseModel):
             polo_s2s_secret=raw_s2s,
             polo_internal_s2s_secret=raw_s2s,
             metrics_bearer_token=os.getenv("METRICS_BEARER_TOKEN", ""),
-            strict_pii_engine=os.getenv("STRICT_PII_ENGINE", "false").lower() == "true",
+            strict_pii_engine=_parse_bool_env(os.getenv("STRICT_PII_ENGINE"), default=False),
             hindsight_api_url=os.getenv("HINDSIGHT_API_URL", "").strip().rstrip("/"),
             hindsight_api_key=os.getenv("HINDSIGHT_API_KEY", "").strip(),
             hindsight_default_max_tokens=int(os.getenv("HINDSIGHT_DEFAULT_MAX_TOKENS", "10000")),

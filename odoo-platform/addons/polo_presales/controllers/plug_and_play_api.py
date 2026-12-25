@@ -7,19 +7,22 @@ Eliminates all mandatory external gateway sidecars by hosting directly inside Od
   - GET/POST /polo/sign/<token>  : E-Signature Envelope Review & Immutable Signing
   - GET/POST /polo/nps/<token>   : Fail-Closed HMAC-Verified Customer Success NPS Capture
 """
-from datetime import datetime, timedelta
+import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
 import logging
 import os
 import re
+import secrets
 
 from odoo import SUPERUSER_ID, fields, http
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.http import Response, request
 from odoo.osv import expression
 
+from odoo.addons.polo_core.models.mixins import set_rls_company
 from odoo.addons.polo_cs.models.cs_health_nps import FORBIDDEN_WEAK_SECRETS
 from odoo.addons.polo_serum.models.serum_config import MCP_TOOL_SCOPES
 
@@ -422,20 +425,56 @@ assert {t['name']: t['scope'] for t in MCP_TOOL_CATALOG} == MCP_TOOL_SCOPES, (
 
 
 def _parse_iso_dt(raw):
+    """Parse ISO-8601 datetime converting any explicit timezone offset accurately to naive UTC."""
     if not raw:
         return None
     cleaned = str(raw).strip()
-    if cleaned.endswith('Z'):
-        cleaned = cleaned[:-1]
-    cleaned = cleaned.replace('T', ' ')
-    if '+' in cleaned[10:]:
-        cleaned = cleaned.split('+', 1)[0]
+    if not cleaned:
+        return None
+    try:
+        iso_candidate = cleaned[:-1] + '+00:00' if cleaned.endswith(('Z', 'z')) else cleaned
+        dt = datetime.fromisoformat(iso_candidate)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt
+    except ValueError:
+        pass
     for fmt in ('%Y-%m-%d %H:%M:%S.%f', '%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y-%m-%d'):
         try:
-            return datetime.strptime(cleaned, fmt)
+            return datetime.strptime(cleaned.replace('T', ' '), fmt)
         except ValueError:
             continue
     return None
+
+
+def _encrypt_booking_pii(env, company, field_name, plaintext):
+    """Encrypt booking PII with per-tenant BYOK DEK (enc:v2:<kid>:<nonce_b64>:<ct_tag_b64>)."""
+    if not plaintext:
+        return False
+    val = str(plaintext).strip()
+    if not val:
+        return False
+    if val.startswith(('enc:v1:', 'enc:v2:')):
+        return val
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    tenant_key = env['polo.tenant.key'].sudo().ensure_active_key(company_id=company.id)
+    dek = tenant_key.unwrap_dek_for_runtime()
+    tenant_uuid = (company.sudo().legacy_uuid or str(company.id)).strip()
+    enc_subkey = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=tenant_uuid.encode('utf-8'),
+        info=b'polo-enc-v2',
+    ).derive(dek)
+    nonce = secrets.token_bytes(12)
+    aad = f'{tenant_uuid}|polo.booking|{field_name}|{tenant_key.kid}'.encode('utf-8')
+    ct_tag = AESGCM(enc_subkey).encrypt(nonce, val.encode('utf-8'), aad)
+    nonce_b64 = base64.urlsafe_b64encode(nonce).decode('ascii').rstrip('=')
+    ct_b64 = base64.urlsafe_b64encode(ct_tag).decode('ascii').rstrip('=')
+    return f'enc:v2:{tenant_key.kid}:{nonce_b64}:{ct_b64}'
 
 
 def _redact_ci(src, needle, replacement):
@@ -632,6 +671,7 @@ class PoloPlugAndPlayController(http.Controller):
 
         required_scope = tool['scope']
         company_id = int(key_info['company_id'])
+        set_rls_company(request.env, company_id)
         actor_ref = f"apikey:{key_info.get('legacy_uuid') or key_info['id']}"
 
         # Strict NON-HIERARCHICAL scope enforcement ('kam' cannot call 'write', etc.)
@@ -662,6 +702,57 @@ class PoloPlugAndPlayController(http.Controller):
             if rpc_params.get('dryRun') is not None
             else (args.get('dryRun') if args.get('dryRun') is not None else args.get('dry_run', False))
         )
+
+        # BANK-09: Enforce SERUM evaluate_tool_policy() on native Odoo /polo/mcp!
+        serum_env = (
+            os.environ.get('POLO_SERUM_ENV')
+            or request.env['ir.config_parameter'].sudo().get_param('polo.serum_env', default='production')
+            or 'production'
+        ).strip()
+        serum_decision = request.env['polo.serum.config.version'].sudo().evaluate_tool_policy(
+            company_id=company_id,
+            env=serum_env,
+            tool_name=tool_name,
+            dry_run=dry_run,
+        )
+        strict_serum = (
+            str(
+                request.env['ir.config_parameter']
+                .sudo()
+                .get_param('polo.serum_strict_mcp', default='False')
+                or ''
+            )
+            .strip()
+            .lower()
+            in ('1', 'true', 'yes', 'on')
+        )
+        if not strict_serum:
+            org_cfg = request.env['polo.org.settings'].sudo().search(
+                [('company_id', '=', company_id)], limit=1
+            )
+            strict_serum = bool(org_cfg and org_cfg.require_dual_control)
+
+        if (serum_decision.get('status') != 'not_configured' or strict_serum) and not serum_decision.get('allowed'):
+            deny_reason = serum_decision.get('reason') or 'Denied by active SERUM Tools policy.'
+            request.env['polo.audit.log'].sudo().record(
+                company_id=company_id,
+                actor_user_id=False,
+                actor_ref=actor_ref,
+                action='mcp.tool.serum_denied',
+                model_name='polo.api.key',
+                res_id=key_info['id'],
+                legacy_uuid=key_info.get('legacy_uuid'),
+                payload={
+                    'tool': tool_name,
+                    'scope': required_scope,
+                    'dry_run': dry_run,
+                    'serum_status': serum_decision.get('status'),
+                    'reason': deny_reason,
+                },
+                ip_address=self._client_ip(),
+                user_agent=request.httprequest.headers.get('User-Agent'),
+            )
+            return self._rpc_tool_error(rpc_id, f'Forbidden (SERUM): {deny_reason}')
 
         try:
             output = self._dispatch_mcp_tool(tool_name, company_id, key_info, args, dry_run)
@@ -1183,24 +1274,14 @@ class PoloPlugAndPlayController(http.Controller):
             if not query:
                 raise ValidationError('query is required.')
             top_k = max(1, min(int(args.get('topK') or 5), 20))
-            domain = [
-                ('company_id', '=', company_id),
-                ('active', '=', True),
-                ('status', 'in', ('validated', 'dispatched')),
-            ]
-            if args.get('sector'):
-                domain.append(('industry', 'ilike', str(args['sector']).strip()))
-            refs = env['polo.reference'].search(domain, limit=100)
-            q_tokens = {tok for tok in re.findall(r'[a-z0-9]{2,}', query.lower())}
-            scored = []
-            for r in refs:
-                blob = f'{r.title} {r.description or ""} {r.technical_summary or ""} {r.business_summary or ""} {r.industry or ""}'.lower()
-                overlap = sum(1 for tok in q_tokens if tok in blob)
-                bonus = 2 if query.lower() in blob else 0
-                score = overlap + bonus
-                if score > 0 or not q_tokens:
-                    scored.append((score, r))
-            scored.sort(key=lambda pair: (-pair[0], -pair[1].usage_count))
+            sector = str(args.get('sector') or '').strip()
+            # Use vanilla PG16 tsvector GIN index (zero extensions required!)
+            fts_recs, rank_map = env['polo.reference'].search_fts_validated(
+                company_id, query_text=query, limit=top_k * 3 if sector else top_k
+            )
+            if sector:
+                s_low = sector.lower()
+                fts_recs = fts_recs.filtered(lambda r: s_low in (r.industry or '').lower())[:top_k]
             items = [
                 {
                     'id': r.id,
@@ -1209,9 +1290,9 @@ class PoloPlugAndPlayController(http.Controller):
                     'industry': r.industry or '',
                     'business_summary': r.business_summary or '',
                     'status': r.status,
-                    'score': score,
+                    'score': round(float(rank_map.get(r.id, 0.0)), 4),
                 }
-                for score, r in scored[:top_k]
+                for r in fts_recs[:top_k]
             ]
             return {'items': items, 'count': len(items)}
 
@@ -1422,14 +1503,16 @@ class PoloPlugAndPlayController(http.Controller):
                 if partner:
                     domain.append(('partner_id', '=', partner.id))
                     prosp_domain.append(('partner_id', '=', partner.id))
-            inits = env['polo.kam.initiative'].search(domain)
             by_stage = {'initiative': 0, 'lead': 0, 'opportunity': 0, 'dropped': 0}
+            for stage_val, cnt in env['polo.kam.initiative']._read_group(
+                domain, groupby=['stage'], aggregates=['__count']
+            ):
+                if stage_val:
+                    by_stage[stage_val] = int(cnt or 0)
             cutoff = fields.Datetime.now() - timedelta(days=14)
-            stale_count = 0
-            for ini in inits:
-                by_stage[ini.stage] = by_stage.get(ini.stage, 0) + 1
-                if ini.stage in ('initiative', 'lead') and ini.last_activity_at and ini.last_activity_at <= cutoff:
-                    stale_count += 1
+            stale_count = env['polo.kam.initiative'].search_count(
+                domain + [('stage', 'in', ('initiative', 'lead')), ('last_activity_at', '<=', cutoff)]
+            )
             prosp_count = env['polo.kam.prospection'].search_count(prosp_domain)
             return {
                 'initiativesByStage': by_stage,
@@ -1531,6 +1614,16 @@ class PoloPlugAndPlayController(http.Controller):
 
         answers = payload.get('answers') if isinstance(payload.get('answers'), dict) else {}
 
+        set_rls_company(request.env, page.company_id.id)
+        norm_email = attendee_email.strip().lower()
+        email_hash = hashlib.sha256(norm_email.encode('utf-8')).hexdigest()
+        encrypted_email = _encrypt_booking_pii(request.env, page.company_id, 'attendee_email_enc', attendee_email)
+        encrypted_phone = (
+            _encrypt_booking_pii(request.env, page.company_id, 'attendee_phone_enc', attendee_phone)
+            if attendee_phone
+            else False
+        )
+
         cal_event = request.env['calendar.event'].sudo().with_company(page.company_id).create({
             'company_id': page.company_id.id,
             'name': f'{page.name} — {attendee_name}',
@@ -1544,8 +1637,9 @@ class PoloPlugAndPlayController(http.Controller):
             'company_id': page.company_id.id,
             'booking_page_id': page.id,
             'attendee_name': attendee_name,
-            'attendee_email_enc': attendee_email,
-            'attendee_phone_enc': attendee_phone or False,
+            'attendee_email_enc': encrypted_email,
+            'attendee_phone_enc': encrypted_phone,
+            'email_hash': email_hash,
             'start_at': fields.Datetime.to_string(start_dt),
             'end_at': fields.Datetime.to_string(end_dt),
             'status': 'confirmed',
@@ -1582,6 +1676,8 @@ class PoloPlugAndPlayController(http.Controller):
     # ─── 3. Public E-Signature: GET/POST /polo/sign/<token> ──────────────
 
     def _find_signature_request(self, token):
+        """BANK-08: Strictly verify secret signing token via SHA-256 public_token_hash (or access_token).
+        NEVER accept non-secret legacy_uuid as a signing credential!"""
         cleaned = (token or '').strip()
         if not cleaned:
             return request.env['polo.signature.request'].sudo().browse()
@@ -1590,16 +1686,14 @@ class PoloPlugAndPlayController(http.Controller):
         rec = SigReq.search([('public_token_hash', '=', token_hash), ('active', '=', True)], limit=1)
         if rec:
             return rec
-        rec = SigReq.search([('access_token', '=', cleaned), ('active', '=', True)], limit=1)
-        if rec:
-            return rec
-        return SigReq.search([('legacy_uuid', '=', cleaned), ('active', '=', True)], limit=1)
+        return SigReq.search([('access_token', '=', cleaned), ('active', '=', True)], limit=1)
 
     @http.route('/polo/sign/<string:token>', type='http', auth='none', methods=['GET', 'POST'], csrf=False, readonly=False)
     def polo_public_sign(self, token, **kwargs):
         sig_req = self._find_signature_request(token)
         if not sig_req:
             return self._json_response({'error': 'Signature request not found.'}, status=404)
+        set_rls_company(request.env, sig_req.company_id.id)
 
         now = fields.Datetime.now()
         is_expired = bool(sig_req.expires_at and sig_req.expires_at < now)
@@ -1607,6 +1701,8 @@ class PoloPlugAndPlayController(http.Controller):
         user_agent = request.httprequest.headers.get('User-Agent') or ''
 
         if request.httprequest.method == 'GET':
+            if sig_req.status == 'draft':
+                return self._json_response({'error': 'Draft signature request is not available for public review.'}, status=409)
             if sig_req.status == 'sent' and not is_expired:
                 sig_req.write({'status': 'viewed'})
                 request.env['polo.signature.event'].sudo().create({
@@ -1638,6 +1734,11 @@ class PoloPlugAndPlayController(http.Controller):
             })
 
         # POST: record signature (or decline)
+        if sig_req.status == 'draft':
+            return self._json_response(
+                {'error': 'Draft signature request has not been sent and cannot be signed.'},
+                status=409,
+            )
         if is_expired or sig_req.status in ('voided', 'expired'):
             return self._json_response({'error': 'Signature request is expired or voided.'}, status=410)
         if sig_req.status == 'signed':
@@ -1647,17 +1748,16 @@ class PoloPlugAndPlayController(http.Controller):
         signer_email = str(payload.get('signer_email') or payload.get('email') or '').strip().lower()
         action = str(payload.get('action') or 'sign').strip().lower()
 
-        if sig_req.status == 'draft':
-            sig_req.write({'status': 'sent', 'sent_at': sig_req.sent_at or now})
+        if not signer_email:
+            return self._json_response(
+                {'error': 'signer_email is strictly required to sign or decline an envelope.'},
+                status=400,
+            )
 
         unsigned = sig_req.signer_ids.sorted('sign_order').filtered(lambda s: s.status != 'signed')
-        target_signer = None
-        if signer_email:
-            target_signer = unsigned.filtered(lambda s: (s.email or '').strip().lower() == signer_email)[:1]
-            if not target_signer and sig_req.signer_ids:
-                return self._json_response({'error': 'No matching pending signer found for email.'}, status=400)
-        elif unsigned:
-            target_signer = unsigned[:1]
+        target_signer = unsigned.filtered(lambda s: (s.email or '').strip().lower() == signer_email)[:1]
+        if sig_req.signer_ids and not target_signer:
+            return self._json_response({'error': 'No matching pending signer found for email.'}, status=400)
 
         if action == 'decline':
             if target_signer:

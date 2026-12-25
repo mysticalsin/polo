@@ -149,15 +149,28 @@ class PoloEmailTracking(models.Model):
     @api.model_create_multi
     def create(self, vals_list):
         records = super().create(vals_list)
+        open_deltas = {}
+        click_deltas = {}
         for rec in records:
+            if not rec.email_message_id:
+                continue
+            mid = rec.email_message_id.id
             if rec.event_type == 'open':
-                rec.email_message_id.sudo().write({
-                    'opened_count': rec.email_message_id.opened_count + 1,
-                })
+                open_deltas[mid] = open_deltas.get(mid, 0) + 1
             elif rec.event_type == 'click':
-                rec.email_message_id.sudo().write({
-                    'clicked_count': rec.email_message_id.clicked_count + 1,
-                })
+                click_deltas[mid] = click_deltas.get(mid, 0) + 1
+        for mid, delta in open_deltas.items():
+            self.env.cr.execute(
+                'UPDATE polo_email_message SET opened_count = COALESCE(opened_count, 0) + %s WHERE id = %s',
+                (delta, mid),
+            )
+        for mid, delta in click_deltas.items():
+            self.env.cr.execute(
+                'UPDATE polo_email_message SET clicked_count = COALESCE(clicked_count, 0) + %s WHERE id = %s',
+                (delta, mid),
+            )
+        if open_deltas or click_deltas:
+            self.env['polo.email.message'].invalidate_model(['opened_count', 'clicked_count'])
         return records
 
 
@@ -235,8 +248,10 @@ class PoloBooking(models.Model):
         index=True,
     )
     attendee_name = fields.Char(string='Attendee Name', required=True)
-    attendee_email_enc = fields.Text(string='Attendee Email (Encrypted)', required=True)
+    attendee_email_enc = fields.Text(string='Attendee Email (Encrypted)')
     attendee_phone_enc = fields.Text(string='Attendee Phone (Encrypted)')
+    email_hash = fields.Char(string='Email Blind Index Hash', size=64, index=True)
+    gdpr_erased = fields.Boolean(string='GDPR Erased', default=False)
     start_at = fields.Datetime(string='Start At', required=True, index=True)
     end_at = fields.Datetime(string='End At', required=True)
     status = fields.Selection(

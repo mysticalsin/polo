@@ -8,6 +8,8 @@ from . import mail_message_ext
 from . import polo_access_group
 from . import polo_rbac
 from . import polo_audit_log
+from . import polo_approval_request
+from . import polo_tenant_key
 from . import polo_api_key
 from . import polo_custom_schema
 from . import polo_saved_view

@@ -78,74 +78,115 @@ class PoloCsHealthScore(models.Model):
             else:
                 rec.band = 'critical'
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_polo_cs_health_co_partner_comp
+                ON polo_cs_health_score (company_id, partner_id, computed_at DESC, id DESC);
+            """
+        )
+
     @api.model
     def cron_compute_health_scores(self):
-        """Nightly health score computation across all accounts with active/trial/at_risk subscriptions."""
-        subs = self.env['polo.cs.subscription'].sudo().search([
-            ('status', 'in', ['trial', 'active', 'at_risk']),
-        ])
-        seen_pairs = set()
-        created = 0
+        """Per-company RLS-safe batched nightly health score computation (<= 5 SQL per company)."""
+        from odoo.addons.polo_core.models.mixins import set_rls_company
+
         severity_penalties = {'low': 5, 'medium': 12, 'high': 25, 'critical': 40}
+        now = fields.Datetime.now()
+        companies = self.env['res.company'].sudo().search([])
+        created = 0
 
-        for sub in subs:
-            pair = (sub.company_id.id, sub.partner_id.id)
-            if pair in seen_pairs:
-                continue
-            seen_pairs.add(pair)
+        for company in companies:
+            with self.env.cr.savepoint():
+                set_rls_company(self.env, company.id)
+                subs = self.env['polo.cs.subscription'].sudo().search([
+                    ('company_id', '=', company.id),
+                    ('status', 'in', ['trial', 'active', 'at_risk']),
+                ])
+                if not subs:
+                    continue
+                unique_subs = {}
+                for sub in subs:
+                    if sub.partner_id and sub.partner_id.id not in unique_subs:
+                        unique_subs[sub.partner_id.id] = sub
+                partner_ids = list(unique_subs.keys())
+                if not partner_ids:
+                    continue
 
-            score = 85
-            factors = {'base': 85}
-            if sub.status == 'at_risk':
-                score -= 20
-                factors['subscription_at_risk'] = -20
+                # 1. Bulk open churn signals
+                open_signals = self.env['polo.cs.churn.signal'].sudo().search([
+                    ('company_id', '=', company.id),
+                    ('partner_id', 'in', partner_ids),
+                    ('resolved', '=', False),
+                ])
+                churn_pen_map = {}
+                for sig in open_signals:
+                    pid = sig.partner_id.id
+                    churn_pen_map[pid] = churn_pen_map.get(pid, 0) + severity_penalties.get(sig.severity, 10)
 
-            open_signals = self.env['polo.cs.churn.signal'].sudo().search([
-                ('company_id', '=', sub.company_id.id),
-                ('partner_id', '=', sub.partner_id.id),
-                ('resolved', '=', False),
-            ])
-            churn_penalty = sum(severity_penalties.get(sig.severity, 10) for sig in open_signals)
-            if churn_penalty:
-                score -= churn_penalty
-                factors['open_churn_signals'] = -churn_penalty
+                # 2. Bulk urgent service cases count
+                urgent_map = {}
+                for partner, cnt in self.env['polo.service.case'].sudo()._read_group(
+                    [
+                        ('company_id', '=', company.id),
+                        ('partner_id', 'in', partner_ids),
+                        ('priority', 'in', ['high', 'critical']),
+                        ('status', 'in', ['new', 'in_progress', 'waiting']),
+                    ],
+                    groupby=['partner_id'],
+                    aggregates=['__count'],
+                ):
+                    if partner:
+                        urgent_map[partner.id] = int(cnt or 0)
 
-            urgent_cases = self.env['polo.service.case'].sudo().search_count([
-                ('company_id', '=', sub.company_id.id),
-                ('partner_id', '=', sub.partner_id.id),
-                ('priority', 'in', ['high', 'critical']),
-                ('status', 'in', ['new', 'in_progress', 'waiting']),
-            ])
-            if urgent_cases:
-                case_penalty = min(30, urgent_cases * 8)
-                score -= case_penalty
-                factors['urgent_cases'] = -case_penalty
+                # 3. Bulk latest NPS category per partner
+                self.env.cr.execute(
+                    """
+                    SELECT DISTINCT ON (partner_id) partner_id, category
+                    FROM polo_cs_nps_response
+                    WHERE company_id = %s AND partner_id = ANY(%s)
+                    ORDER BY partner_id, responded_at DESC, id DESC
+                    """,
+                    (company.id, partner_ids),
+                )
+                nps_cat_map = {r[0]: r[1] for r in self.env.cr.fetchall()}
 
-            latest_nps = self.env['polo.cs.nps.response'].sudo().search(
-                [
-                    ('company_id', '=', sub.company_id.id),
-                    ('partner_id', '=', sub.partner_id.id),
-                ],
-                order='responded_at desc, id desc',
-                limit=1,
-            )
-            if latest_nps:
-                if latest_nps.category == 'promoter':
-                    score += 10
-                    factors['nps_promoter'] = 10
-                elif latest_nps.category == 'detractor':
-                    score -= 15
-                    factors['nps_detractor'] = -15
+                to_create = []
+                for pid, sub in unique_subs.items():
+                    score = 85
+                    factors = {'base': 85}
+                    if sub.status == 'at_risk':
+                        score -= 20
+                        factors['subscription_at_risk'] = -20
+                    churn_penalty = churn_pen_map.get(pid, 0)
+                    if churn_penalty:
+                        score -= churn_penalty
+                        factors['open_churn_signals'] = -churn_penalty
+                    urgent_cases = urgent_map.get(pid, 0)
+                    if urgent_cases:
+                        case_penalty = min(30, urgent_cases * 8)
+                        score -= case_penalty
+                        factors['urgent_cases'] = -case_penalty
+                    nps_cat = nps_cat_map.get(pid)
+                    if nps_cat == 'promoter':
+                        score += 10
+                        factors['nps_promoter'] = 10
+                    elif nps_cat == 'detractor':
+                        score -= 15
+                        factors['nps_detractor'] = -15
 
-            clamped = max(0, min(100, int(score)))
-            self.sudo().create({
-                'company_id': sub.company_id.id,
-                'partner_id': sub.partner_id.id,
-                'score': clamped,
-                'factors_json': json.dumps(factors, sort_keys=True),
-                'computed_at': fields.Datetime.now(),
-            })
-            created += 1
+                    clamped = max(0, min(100, int(score)))
+                    to_create.append({
+                        'company_id': company.id,
+                        'partner_id': pid,
+                        'score': clamped,
+                        'factors_json': json.dumps(factors, sort_keys=True),
+                        'computed_at': now,
+                    })
+                if to_create:
+                    self.sudo().create(to_create)
+                    created += len(to_create)
         return created
 
 
@@ -214,66 +255,81 @@ class PoloCsChurnSignal(models.Model):
 
     @api.model
     def cron_detect_churn_signals(self):
-        """Nightly churn detection: flags support case spikes (>=3 high/critical) and NPS detractors."""
-        subs = self.env['polo.cs.subscription'].sudo().search([
-            ('status', 'in', ['active', 'at_risk']),
-        ])
+        """Per-company RLS-safe batched churn detection: support spikes & NPS detractors."""
+        from odoo.addons.polo_core.models.mixins import set_rls_company
+
+        companies = self.env['res.company'].sudo().search([])
         detected = 0
-        seen = set()
-        for sub in subs:
-            pair = (sub.company_id.id, sub.partner_id.id)
-            if pair in seen:
-                continue
-            seen.add(pair)
 
-            urgent_cases = self.env['polo.service.case'].sudo().search_count([
-                ('company_id', '=', sub.company_id.id),
-                ('partner_id', '=', sub.partner_id.id),
-                ('priority', 'in', ['high', 'critical']),
-                ('status', 'in', ['new', 'in_progress', 'waiting']),
-            ])
-            if urgent_cases >= 3:
-                exists = self.sudo().search_count([
-                    ('company_id', '=', sub.company_id.id),
-                    ('partner_id', '=', sub.partner_id.id),
-                    ('signal_type', '=', 'support_volume_spike'),
+        for company in companies:
+            with self.env.cr.savepoint():
+                set_rls_company(self.env, company.id)
+                subs = self.env['polo.cs.subscription'].sudo().search([
+                    ('company_id', '=', company.id),
+                    ('status', 'in', ['active', 'at_risk']),
+                ])
+                partner_ids = list({s.partner_id.id for s in subs if s.partner_id})
+                if not partner_ids:
+                    continue
+
+                urgent_map = {}
+                for partner, cnt in self.env['polo.service.case'].sudo()._read_group(
+                    [
+                        ('company_id', '=', company.id),
+                        ('partner_id', 'in', partner_ids),
+                        ('priority', 'in', ['high', 'critical']),
+                        ('status', 'in', ['new', 'in_progress', 'waiting']),
+                    ],
+                    groupby=['partner_id'],
+                    aggregates=['__count'],
+                ):
+                    if partner:
+                        urgent_map[partner.id] = int(cnt or 0)
+
+                self.env.cr.execute(
+                    """
+                    SELECT DISTINCT ON (partner_id) partner_id, score
+                    FROM polo_cs_nps_response
+                    WHERE company_id = %s AND partner_id = ANY(%s) AND category = 'detractor'
+                    ORDER BY partner_id, responded_at DESC, id DESC
+                    """,
+                    (company.id, partner_ids),
+                )
+                detractor_map = {r[0]: int(r[1] or 0) for r in self.env.cr.fetchall()}
+
+                existing_open = self.sudo().search([
+                    ('company_id', '=', company.id),
+                    ('partner_id', 'in', partner_ids),
+                    ('signal_type', 'in', ['support_volume_spike', 'low_usage']),
                     ('resolved', '=', False),
                 ])
-                if not exists:
-                    self.sudo().create({
-                        'company_id': sub.company_id.id,
-                        'partner_id': sub.partner_id.id,
-                        'severity': 'high' if urgent_cases < 5 else 'critical',
-                        'signal_type': 'support_volume_spike',
-                        'description': f'Account has {urgent_cases} open high/critical service cases.',
-                    })
-                    detected += 1
+                open_pairs = {(sig.partner_id.id, sig.signal_type) for sig in existing_open}
 
-            detractor = self.env['polo.cs.nps.response'].sudo().search(
-                [
-                    ('company_id', '=', sub.company_id.id),
-                    ('partner_id', '=', sub.partner_id.id),
-                    ('category', '=', 'detractor'),
-                ],
-                order='responded_at desc, id desc',
-                limit=1,
-            )
-            if detractor:
-                exists_low = self.sudo().search_count([
-                    ('company_id', '=', sub.company_id.id),
-                    ('partner_id', '=', sub.partner_id.id),
-                    ('signal_type', '=', 'low_usage'),
-                    ('resolved', '=', False),
-                ])
-                if not exists_low:
-                    self.sudo().create({
-                        'company_id': sub.company_id.id,
-                        'partner_id': sub.partner_id.id,
-                        'severity': 'high' if detractor.score <= 4 else 'medium',
-                        'signal_type': 'low_usage',
-                        'description': f'Recent NPS detractor response (score={detractor.score}/10).',
-                    })
-                    detected += 1
+                to_create = []
+                for pid in partner_ids:
+                    urgent_cases = urgent_map.get(pid, 0)
+                    if urgent_cases >= 3 and (pid, 'support_volume_spike') not in open_pairs:
+                        open_pairs.add((pid, 'support_volume_spike'))
+                        to_create.append({
+                            'company_id': company.id,
+                            'partner_id': pid,
+                            'severity': 'high' if urgent_cases < 5 else 'critical',
+                            'signal_type': 'support_volume_spike',
+                            'description': f'Account has {urgent_cases} open high/critical service cases.',
+                        })
+                    if pid in detractor_map and (pid, 'low_usage') not in open_pairs:
+                        open_pairs.add((pid, 'low_usage'))
+                        d_score = detractor_map[pid]
+                        to_create.append({
+                            'company_id': company.id,
+                            'partner_id': pid,
+                            'severity': 'high' if d_score <= 4 else 'medium',
+                            'signal_type': 'low_usage',
+                            'description': f'Recent NPS detractor response (score={d_score}/10).',
+                        })
+                if to_create:
+                    self.sudo().create(to_create)
+                    detected += len(to_create)
         return detected
 
 

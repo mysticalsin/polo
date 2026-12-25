@@ -63,9 +63,14 @@ class ResConfigSettings(models.TransientModel):
             params.set_param('polo_cs.nps_token_secret', (self.polo_nps_token_secret or '').strip())
 
     def _probe_url(self, base_url, health_paths=('/health', '/')):
+        from odoo.addons.polo_core.models.mixins import is_url_allowed_by_egress_policy
+
         base = (base_url or '').strip().rstrip('/')
         if not base:
             return 'not_configured'
+        allowed, _reason = is_url_allowed_by_egress_policy(base, env=self.env)
+        if not allowed:
+            return 'blocked_by_egress_policy'
         for path in health_paths:
             try:
                 req = urllib.request.Request(f'{base}{path}', method='GET')

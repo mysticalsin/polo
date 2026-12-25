@@ -4,12 +4,16 @@ import json
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, UserError, ValidationError
 
+from odoo.addons.polo_core.models.mixins import assert_human_actor
+
 from .adr0004_scorer import (
     score_evidence,
     value_hash_for,
     verify_verbatim_quote,
 )
 from .polo_rfp_requirement import ASSESSMENT_STATUSES
+
+_BID_FACT_STATE_TOKEN = object()
 
 BID_FACT_STATUSES = [
     ('PROPOSED', 'Proposed (Awaiting Human Decision)'),
@@ -140,6 +144,18 @@ class PoloBidFact(models.Model):
     citation_ids = fields.One2many('polo.bid.fact.citation', 'bid_fact_id', string='Verified Citations')
     decision_ids = fields.One2many('polo.bid.fact.decision', 'bid_fact_id', string='Calibration Decisions')
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_polo_bid_fact_co_status_score
+                ON polo_bid_fact (company_id, status, score_bps DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_polo_bid_fact_co_row_hash
+                ON polo_bid_fact (company_id, compliance_row_id, value_hash)
+                WHERE status IN ('DISMISSED', 'APPLIED');
+            """
+        )
+
     def get_evidence_kinds(self):
         self.ensure_one()
         try:
@@ -149,19 +165,17 @@ class PoloBidFact(models.Model):
             return []
 
     def _assert_human_decision_actor(self):
-        if (
-            self.env.context.get('polo_actor_type') == 'api'
-            or self.env.context.get('polo_api_key_id')
-            or self.env.user._is_public()
-        ):
-            raise AccessError(
-                'ADR-0003 violation: BidFact accept/dismiss decisions require a human reviewer.'
-            )
+        assert_human_actor(
+            self.env,
+            'ADR-0003 violation: BidFact accept/dismiss decisions require a human reviewer.',
+        )
 
     def write(self, vals):
-        # Enforce claim ledger immutability + DISMISSED terminal state!
+        # Enforce claim ledger immutability + state-machine transition guard + DISMISSED terminal state!
         forbidden = IMMUTABLE_FACT_FIELDS.intersection(vals.keys())
-        if forbidden and not (self.env.su and self.env.context.get('polo_etl_mode')):
+        is_etl = self.env.su and self.env.context.get('polo_etl_mode')
+        is_internal = self.env.context.get('_polo_bidfact_token') is _BID_FACT_STATE_TOKEN
+        if forbidden and not is_etl:
             raise AccessError(
                 f'polo.bid.fact is immutable; cannot modify fields: {sorted(forbidden)}.'
             )
@@ -171,6 +185,11 @@ class PoloBidFact(models.Model):
                     raise ValidationError(
                         'DISMISSED is terminal on polo.bid.fact and cannot transition to another status.'
                     )
+            if not is_internal and not is_etl:
+                raise AccessError(
+                    'ADR-0003 violation: polo.bid.fact status transitions must go through '
+                    'accept_fact() or dismiss_fact(), never direct write().'
+                )
         return super().write(vals)
 
     def unlink(self):
@@ -257,6 +276,8 @@ class PoloBidFact(models.Model):
             chunk = cit.get('source_chunk') or Chunk.browse(cit.get('source_chunk_id'))
             if not chunk or not chunk.exists():
                 raise ValidationError('Citation references missing source chunk.')
+            if chunk.company_id.id != comp_id:
+                raise AccessError('Cross-tenant citation source chunk reference is strictly forbidden.')
             ok, reason = verify_verbatim_quote(cit.get('quote'), chunk.text)
             if not ok:
                 raise ValidationError(f'Citation rejected ({reason}): quote not found verbatim in source chunk.')
@@ -289,10 +310,10 @@ class PoloBidFact(models.Model):
             'produced_by_agent_key': produced_by_agent_key,
         })
 
-        Citation = self.env['polo.bid.fact.citation']
-        for cit_vals in verified_citations:
-            cit_vals['bid_fact_id'] = fact.id
-            Citation.create(cit_vals)
+        if verified_citations:
+            for cit_vals in verified_citations:
+                cit_vals['bid_fact_id'] = fact.id
+            self.env['polo.bid.fact.citation'].create(verified_citations)
 
         return fact
 
@@ -342,12 +363,12 @@ class PoloBidFact(models.Model):
 
         prior_applied = self.sudo().search(prior_domain)
         if prior_applied:
-            prior_applied.write({
+            prior_applied.with_context(_polo_bidfact_token=_BID_FACT_STATE_TOKEN).write({
                 'status': 'SUPERSEDED',
                 'superseded_by_id': self.id,
             })
 
-        self.write({
+        self.with_context(_polo_bidfact_token=_BID_FACT_STATE_TOKEN).write({
             'status': 'APPLIED',
             'decided_by_id': self.env.user.id,
             'decided_at': now,
@@ -400,7 +421,7 @@ class PoloBidFact(models.Model):
             raise UserError('BidFact is already DISMISSED.')
 
         now = fields.Datetime.now()
-        self.write({
+        self.with_context(_polo_bidfact_token=_BID_FACT_STATE_TOKEN).write({
             'status': 'DISMISSED',
             'decided_by_id': self.env.user.id,
             'decided_at': now,
@@ -475,7 +496,7 @@ class PoloBidFactDecision(models.Model):
         'polo.bid.fact',
         string='Bid Fact',
         required=True,
-        ondelete='cascade',
+        ondelete='restrict',
         index=True,
     )
     decision = fields.Selection(
@@ -492,6 +513,7 @@ class PoloBidFactDecision(models.Model):
         string='Reviewed By',
         required=True,
         default=lambda self: self.env.user,
+        ondelete='restrict',
     )
     evidence_kinds_json = fields.Text(
         string='Evidence Kinds Snapshot (JSON)',
@@ -501,6 +523,28 @@ class PoloBidFactDecision(models.Model):
     score_bps = fields.Integer(string='Score at Decision (bps)')
     band = fields.Selection(selection=BID_FACT_BANDS, string='Band at Decision')
     notes = fields.Text(string='Decision Notes')
+
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE OR REPLACE FUNCTION polo_bid_fact_decision_immutable_fn()
+            RETURNS TRIGGER AS $$
+            BEGIN
+                RAISE EXCEPTION
+                    'polo_bid_fact_decision is strictly append-only; % is prohibited', TG_OP
+                    USING ERRCODE = '42501';
+            END;
+            $$ LANGUAGE plpgsql;
+
+            DROP TRIGGER IF EXISTS polo_bid_fact_decision_immutable_trg ON polo_bid_fact_decision;
+            CREATE TRIGGER polo_bid_fact_decision_immutable_trg
+                BEFORE UPDATE OR DELETE OR TRUNCATE ON polo_bid_fact_decision
+                FOR EACH STATEMENT
+                EXECUTE FUNCTION polo_bid_fact_decision_immutable_fn();
+            ALTER TABLE polo_bid_fact_decision ENABLE ALWAYS TRIGGER polo_bid_fact_decision_immutable_trg;
+            """
+        )
 
     def write(self, vals):
         raise AccessError('polo.bid.fact.decision is an append-only calibration log.')

@@ -6,15 +6,19 @@ with a bit-for-bit deterministic local Python fallback implementing the exact
 pinned ADR-0004 arithmetic, Unicode NFKC + punctuation-to-space + SHA-256 claim
 normalization, and verbatim quote verification.
 """
+from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
 import logging
-import math
 import os
 import re
+import time
 import unicodedata
 import urllib.error
 import urllib.request
+
+from odoo.addons.polo_core.controllers.internal_api import is_valid_s2s_secret, sign_s2s_request
+from odoo.addons.polo_core.models.mixins import is_url_allowed_by_egress_policy
 
 _logger = logging.getLogger(__name__)
 
@@ -177,8 +181,8 @@ def band_for(score, has_primary):
 
 
 def to_confidence_bps(score):
-    """Half-up rounding matching JS Math.round(score * 10_000)."""
-    return int(math.floor(score * 10_000.0 + 0.5))
+    """Exact Decimal ROUND_HALF_UP matching Rust polo-engine and JS Math.round(score * 10_000)."""
+    return int((Decimal(str(score)) * Decimal('10000')).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
 
 
 def _join_words(words):
@@ -216,6 +220,7 @@ def score_evidence_local(observations):
         return {
             'score': 0.0,
             'score_bps': 0,
+            'confidence_bps': 0,
             'band': None,
             'has_primary': False,
             'evidence_kinds': [],
@@ -239,9 +244,11 @@ def score_evidence_local(observations):
         if item['kind'] not in evidence_kinds:
             evidence_kinds.append(item['kind'])
 
+    bps = to_confidence_bps(score)
     return {
         'score': score,
-        'score_bps': to_confidence_bps(score),
+        'score_bps': bps,
+        'confidence_bps': bps,
         'band': band,
         'has_primary': has_primary,
         'evidence_kinds': evidence_kinds,
@@ -249,28 +256,42 @@ def score_evidence_local(observations):
     }
 
 
-def score_evidence(observations, engine_url=None):
-    """Score observations via Rust polo-engine when configured, with exact local deterministic fallback."""
+def score_evidence(observations, engine_url=None, s2s_secret=None):
+    """Score observations via Rust polo-engine (/v1/evidence/score, S2S HMAC signed) with exact local fallback."""
     deduped = dedupe_observations(observations)
-    url = engine_url or os.environ.get('POLO_ENGINE_URL', '').strip()
+    url = (engine_url or os.environ.get('POLO_ENGINE_URL', '') or '').strip()
     if url:
-        endpoint = f"{url.rstrip('/')}/internal/v1/bidfact/score"
-        payload = json.dumps({'observations': deduped}).encode('utf-8')
-        req = urllib.request.Request(
-            endpoint,
-            data=payload,
-            headers={'Content-Type': 'application/json'},
-            method='POST',
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-                if 'score_bps' in data and 'evidence_kinds' in data:
-                    return data
-        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-            _logger.warning(
-                'Rust polo-engine unreachable at %s (%s); using deterministic ADR-0004 local scorer.',
+        path = '/v1/evidence/score'
+        endpoint = f"{url.rstrip('/')}{path}"
+        allowed, _reason = is_url_allowed_by_egress_policy(endpoint)
+        if allowed:
+            payload = json.dumps({'observations': deduped}, separators=(',', ':')).encode('utf-8')
+            headers = {'Content-Type': 'application/json'}
+            secret = (s2s_secret or os.environ.get('POLO_S2S_SECRET') or '').strip()
+            if is_valid_s2s_secret(secret):
+                ts = int(time.time())
+                headers['X-Polo-S2S-Timestamp'] = str(ts)
+                headers['X-Polo-S2S-Signature'] = sign_s2s_request(secret, ts, 'POST', path, payload)
+            req = urllib.request.Request(
                 endpoint,
-                exc,
+                data=payload,
+                headers=headers,
+                method='POST',
             )
+            try:
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    data = json.loads(resp.read().decode('utf-8'))
+                    bps = data.get('score_bps')
+                    if bps is None:
+                        bps = data.get('confidence_bps')
+                    if bps is not None and 'evidence_kinds' in data:
+                        data['score_bps'] = int(bps)
+                        data['confidence_bps'] = int(bps)
+                        return data
+            except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+                _logger.warning(
+                    'Rust polo-engine unreachable at %s (%s); using deterministic ADR-0004 local scorer.',
+                    endpoint,
+                    exc,
+                )
     return score_evidence_local(deduped)

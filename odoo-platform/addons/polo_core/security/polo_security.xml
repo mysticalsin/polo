@@ -11,6 +11,7 @@
         <record id="group_polo_viewer" model="res.groups">
             <field name="name">Polo Viewer (Read-Only)</field>
             <field name="category_id" ref="polo_core.module_category_polo"/>
+            <field name="implied_ids" eval="[(4, ref('base.group_user'))]"/>
             <field name="comment">Read-only access to non-audit Polo 360° records.</field>
         </record>
 
@@ -64,12 +65,22 @@
         <record id="group_polo_admin" model="res.groups">
             <field name="name">Polo Administrator</field>
             <field name="category_id" ref="polo_core.module_category_polo"/>
+            <!-- BANK-02: Tenant Admin MUST NOT imply base.group_system in pooled multi-tenant SaaS! -->
             <field name="implied_ids" eval="[
-                (4, ref('polo_core.group_polo_manager')),
-                (4, ref('base.group_system')),
+                (6, 0, [ref('polo_core.group_polo_manager')]),
             ]"/>
             <field name="users" eval="[(4, ref('base.user_root')), (4, ref('base.user_admin'))]"/>
-            <field name="comment">Full tenant administrator for API key minting, RBAC, GDPR Art. 17/20, and SERUM governance.</field>
+            <field name="comment">Full tenant-scoped administrator for API key minting, RBAC custom roles, GDPR Art. 17/20, BYOK keys, and SERUM governance (never global base.group_system).</field>
+        </record>
+
+        <record id="group_polo_platform_superadmin" model="res.groups">
+            <field name="name">Polo Platform Superadmin (Infrastructure Operator)</field>
+            <field name="category_id" ref="polo_core.module_category_polo"/>
+            <field name="implied_ids" eval="[
+                (6, 0, [ref('polo_core.group_polo_admin'), ref('base.group_system')]),
+            ]"/>
+            <field name="users" eval="[(4, ref('base.user_root')), (4, ref('base.user_admin'))]"/>
+            <field name="comment">Restricted infrastructure operator role holding Odoo base.group_system and global RBAC catalog maintenance privileges.</field>
         </record>
     </data>
 
@@ -82,9 +93,23 @@
         </record>
 
         <record id="rule_polo_rbac_role_company" model="ir.rule">
-            <field name="name">Polo RBAC Role: multi-company or global</field>
+            <field name="name">Polo RBAC Role: multi-company read (incl. global system roles)</field>
             <field name="model_id" ref="model_polo_rbac_role"/>
             <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+            <field name="perm_read" eval="True"/>
+            <field name="perm_write" eval="False"/>
+            <field name="perm_create" eval="False"/>
+            <field name="perm_unlink" eval="False"/>
+        </record>
+
+        <record id="rule_polo_rbac_role_company_write" model="ir.rule">
+            <field name="name">Polo RBAC Role: tenant-scoped custom role writes only</field>
+            <field name="model_id" ref="model_polo_rbac_role"/>
+            <field name="domain_force">[('company_id', 'in', company_ids), ('is_system', '=', False)]</field>
+            <field name="perm_read" eval="False"/>
+            <field name="perm_write" eval="True"/>
+            <field name="perm_create" eval="True"/>
+            <field name="perm_unlink" eval="True"/>
         </record>
 
         <record id="rule_polo_audit_log_company" model="ir.rule">
@@ -270,6 +295,18 @@
         <record id="rule_polo_entity_tag_company" model="ir.rule">
             <field name="name">Polo Entity Tag: multi-company</field>
             <field name="model_id" ref="model_polo_entity_tag"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_approval_request_company" model="ir.rule">
+            <field name="name">Polo 4-Eyes Approval Request: multi-company</field>
+            <field name="model_id" ref="model_polo_approval_request"/>
+            <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+        </record>
+
+        <record id="rule_polo_tenant_key_company" model="ir.rule">
+            <field name="name">Polo Tenant BYOK Key: multi-company</field>
+            <field name="model_id" ref="model_polo_tenant_key"/>
             <field name="domain_force">[('company_id', 'in', company_ids)]</field>
         </record>
     </data>

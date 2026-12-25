@@ -6,6 +6,11 @@ import re
 from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
+from odoo.addons.polo_core.models.mixins import assert_human_actor
+
+_SERUM_STATE_TOKEN = object()
+ALLOWED_AGENT_AUTONOMY = frozenset({'propose_only'})
+
 SERUM_ENVIRONMENTS = [
     ('dev', 'Development'),
     ('staging', 'Staging'),
@@ -93,7 +98,6 @@ RAW_SECRET_VALUE_PATTERNS = (
     ('inline_secret_assignment', re.compile(r'\b(api_key|password|secret)\s*[:=]\s*[^\s"\']{4,}', re.IGNORECASE)),
 )
 
-FORBIDDEN_AUTONOMY_RE = re.compile(r'(unrestricted|write|autonomous)', re.IGNORECASE)
 
 
 def collect_raw_secret_material(value, path=None):
@@ -270,25 +274,44 @@ class PoloSerumConfigVersion(models.Model):
             )
         return records
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_polo_serum_active_published
+                ON polo_serum_config_version (company_id, environment, config_key, policy_name, published_at DESC, version_number DESC)
+                WHERE status = 'published';
+            """
+        )
+
     def write(self, vals):
+        is_internal = self.env.context.get('_polo_serum_token') is _SERUM_STATE_TOKEN
+        is_etl = self.env.su and self.env.context.get('polo_etl_mode')
+        if not is_internal and not is_etl and any(
+            k in vals for k in ('status', 'approved_by_id', 'approved_at', 'published_at')
+        ):
+            raise AccessError(
+                'SERUM policy status transitions must go through action_submit_for_approval(), '
+                'action_approve(), action_publish(), or action_rollback().'
+            )
         if 'config_json' in vals:
             for rec in self:
-                if rec.status == 'published':
+                if rec.status in ('pending_approval', 'approved', 'published'):
                     raise ValidationError(
-                        'Published SERUM policy versions are immutable. Create a new draft version instead.'
+                        f"SERUM policy in status '{rec.status}' is frozen and immutable; "
+                        'create a new draft version instead.'
                     )
             canonical, checksum = _parse_and_validate_config(vals['config_json'])
+            vals = dict(vals)
             vals['config_json'] = canonical
             vals['checksum_sha256'] = checksum
         return super().write(vals)
 
     def _assert_human_approver(self):
-        actor_type = self.env.context.get('polo_actor_type', 'human')
-        if actor_type in ('api_key', 'agent', 'system', 'bot'):
-            raise AccessError('SERUM approval and publishing require a human actor.')
-        user = self.env.user
-        if not user or user._is_public():
-            raise AccessError('SERUM approval requires an authenticated human user.')
+        user = assert_human_actor(
+            self.env,
+            'SERUM approval and publishing strictly require an authenticated human actor.',
+        )
         if not (
             user.has_group('polo_core.group_polo_admin')
             or user.has_group('polo_core.group_polo_manager')
@@ -302,7 +325,7 @@ class PoloSerumConfigVersion(models.Model):
         for rec in self:
             if rec.status != 'draft':
                 raise ValidationError('Only draft SERUM configs can be submitted for approval.')
-            rec.write({'status': 'pending_approval'})
+            rec.with_context(_polo_serum_token=_SERUM_STATE_TOKEN).write({'status': 'pending_approval'})
         return True
 
     def action_approve(self):
@@ -311,7 +334,7 @@ class PoloSerumConfigVersion(models.Model):
         for rec in self:
             if rec.status not in ('draft', 'pending_approval'):
                 raise ValidationError('Only draft or pending_approval configs can be approved.')
-            rec.write({
+            rec.with_context(_polo_serum_token=_SERUM_STATE_TOKEN).write({
                 'status': 'approved',
                 'approved_by_id': self.env.user.id,
                 'approved_at': now,
@@ -331,7 +354,7 @@ class PoloSerumConfigVersion(models.Model):
             )
         return True
 
-    def action_publish(self):
+    def action_publish(self, approval_request_id=None):
         self._assert_human_approver()
         now = fields.Datetime.now()
         for rec in self:
@@ -339,9 +362,32 @@ class PoloSerumConfigVersion(models.Model):
                 raise ValidationError(
                     'SERUM policy must be approved before it can be published.'
                 )
+            if rec.environment == 'production' and not self.env.su:
+                settings = self.env['polo.org.settings'].sudo().search(
+                    [('company_id', '=', rec.company_id.id)], limit=1
+                )
+                if settings and settings.require_dual_control:
+                    if approval_request_id:
+                        req = self.env['polo.approval.request'].browse(int(approval_request_id)).exists()
+                        if not req:
+                            raise ValidationError('Specified 4-Eyes approval request not found.')
+                        req.consume_for_execution(
+                            'serum.publish_prod',
+                            rec.company_id.id,
+                            expected_payload={
+                                'version_id': rec.id,
+                                'checksum_sha256': rec.checksum_sha256,
+                            },
+                        )
+                    elif rec.create_uid and self.env.user.id == rec.create_uid.id:
+                        raise AccessError(
+                            '4-Eyes Maker-Checker violation: production SERUM policy cannot be '
+                            'self-published by its author when dual control is enabled.'
+                        )
+
             parsed = json.loads(rec.config_json or '{}')
             assert_no_raw_secret_material(parsed)
-            rec.write({
+            rec.with_context(_polo_serum_token=_SERUM_STATE_TOKEN).write({
                 'status': 'published',
                 'published_at': now,
             })
@@ -362,11 +408,12 @@ class PoloSerumConfigVersion(models.Model):
         return True
 
     def action_rollback(self):
+        """1-Eye emergency rollback brake: immediately rolls back a published policy."""
         self._assert_human_approver()
         for rec in self:
             if rec.status != 'published':
                 raise ValidationError('Only published SERUM configs can be rolled back.')
-            rec.write({'status': 'rolled_back'})
+            rec.with_context(_polo_serum_token=_SERUM_STATE_TOKEN).write({'status': 'rolled_back'})
             self.env['polo.audit.log'].sudo().record(
                 rec.company_id.id,
                 self.env.user.id,
@@ -384,8 +431,13 @@ class PoloSerumConfigVersion(models.Model):
 
     @api.model
     def _get_active_published_policy(self, company_id, env, config_key, policy_name=None):
+        cid = company_id.id if hasattr(company_id, 'id') else int(company_id)
+        if not self.env.su:
+            allowed_co_ids = set(self.env.user.company_ids.ids) | {self.env.user.company_id.id}
+            if cid not in allowed_co_ids:
+                raise AccessError('Cross-tenant SERUM policy evaluation is strictly forbidden.')
         domain = [
-            ('company_id', '=', company_id),
+            ('company_id', '=', cid),
             ('environment', '=', env),
             ('config_key', '=', config_key),
             ('status', '=', 'published'),
@@ -440,12 +492,16 @@ class PoloSerumConfigVersion(models.Model):
                 'reason': 'Human approval confirmation is required before an agent run can start.',
             }
         autonomy = str(cfg.get('autonomy', 'propose_only'))
-        if FORBIDDEN_AUTONOMY_RE.search(autonomy):
+        norm_autonomy = autonomy.strip().lower().replace('-', '_')
+        if norm_autonomy not in ALLOWED_AGENT_AUTONOMY:
             return {
                 **base,
                 'allowed': False,
                 'status': 'denied',
-                'reason': 'Autonomous or write-capable agent modes are blocked by runtime policy.',
+                'reason': (
+                    f"Agent autonomy '{autonomy}' is blocked by closed allowlist policy "
+                    "(only 'propose_only' is permitted)."
+                ),
             }
         allowed_agent_ids = cfg.get('allowedAgentIds') or cfg.get('allowed_agent_ids') or []
         if agent_id not in allowed_agent_ids:
@@ -519,12 +575,13 @@ class PoloSerumConfigVersion(models.Model):
         allow_write_tools = bool(
             cfg.get('allowWriteTools', cfg.get('allow_write_tools', False))
         )
-        if scope == 'write' and not allow_write_tools:
+        is_mutating_scope = scope in ('write', 'kam')
+        if is_mutating_scope and not allow_write_tools:
             return {
                 **base,
                 'allowed': False,
                 'status': 'denied',
-                'reason': 'Write tools are disabled by the active SERUM policy.',
+                'reason': f"Mutating tool scope '{scope}' is disabled by the active SERUM policy.",
             }
         require_dry_run = bool(
             cfg.get(
@@ -532,12 +589,12 @@ class PoloSerumConfigVersion(models.Model):
                 cfg.get('require_dry_run_for_write_tools', True),
             )
         )
-        if scope == 'write' and require_dry_run and not bool(dry_run):
+        if is_mutating_scope and require_dry_run and not bool(dry_run):
             return {
                 **base,
                 'allowed': False,
                 'status': 'denied',
-                'reason': 'Write tools require a dry-run check before execution.',
+                'reason': f"Mutating tool scope '{scope}' requires a dry-run check before execution.",
             }
         return {
             **base,

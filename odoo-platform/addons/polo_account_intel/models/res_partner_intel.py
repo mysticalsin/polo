@@ -81,12 +81,36 @@ class ResPartnerAccountIntel(models.Model):
         'polo_ai_insight_ids.status',
     )
     def _compute_intel_counts(self):
+        real_ids = [p.id for p in self if p.id and not isinstance(p.id, models.NewId)]
+        sig_map = {}
+        contract_map = {}
+        insight_map = {}
+        if real_ids:
+            for partner, cnt in self.env['polo.buying.signal']._read_group(
+                [('partner_id', 'in', real_ids)],
+                groupby=['partner_id'],
+                aggregates=['__count'],
+            ):
+                if partner:
+                    sig_map[partner.id] = int(cnt or 0)
+            for partner, cnt in self.env['polo.contract.agreement']._read_group(
+                [('partner_id', 'in', real_ids)],
+                groupby=['partner_id'],
+                aggregates=['__count'],
+            ):
+                if partner:
+                    contract_map[partner.id] = int(cnt or 0)
+            for partner, cnt in self.env['polo.ai.insight']._read_group(
+                [('partner_id', 'in', real_ids), ('status', '=', 'pending')],
+                groupby=['partner_id'],
+                aggregates=['__count'],
+            ):
+                if partner:
+                    insight_map[partner.id] = int(cnt or 0)
         for partner in self:
-            partner.polo_signal_count = len(partner.polo_buying_signal_ids)
-            partner.polo_contract_count = len(partner.polo_contract_ids)
-            partner.polo_pending_insight_count = len(
-                partner.polo_ai_insight_ids.filtered(lambda i: i.status == 'pending')
-            )
+            partner.polo_signal_count = sig_map.get(partner.id, 0)
+            partner.polo_contract_count = contract_map.get(partner.id, 0)
+            partner.polo_pending_insight_count = insight_map.get(partner.id, 0)
 
     def get_effective_account_profile(self):
         """Merge latest enrichment payload with human field overrides taking strict precedence."""

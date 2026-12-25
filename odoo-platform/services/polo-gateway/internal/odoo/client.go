@@ -542,7 +542,8 @@ func (c *HTTPClient) CallS2S(ctx context.Context, method, path string, companyID
 	}
 
 	ts := time.Now().Unix()
-	sig := SignS2S(c.s2sSecret, ts, method, path, bodyBytes)
+	signPath := strings.SplitN(path, "?", 2)[0]
+	sig := SignS2S(c.s2sSecret, ts, method, signPath, bodyBytes)
 
 	var bodyReader io.Reader
 	if len(bodyBytes) > 0 {
@@ -607,23 +608,61 @@ func (c *HTTPClient) CallS2S(ctx context.Context, method, path string, companyID
 
 // ResolveIDByUUID translates a Polo legacy_uuid (or numeric string) to an Odoo integer ID
 // using bounded LRU + optional Redis caching before falling back to Odoo search_read.
+// For numeric IDs when companyID > 0, strictly verifies tenant ownership in Odoo (closes HIGH-2 cross-tenant FK binding!).
 func (c *HTTPClient) ResolveIDByUUID(ctx context.Context, companyID int, model, legacyUUID string) (int, error) {
 	trimmed := strings.TrimSpace(legacyUUID)
 	if trimmed == "" {
 		return 0, ErrNotFound
 	}
 	if numericID, err := strconv.Atoi(trimmed); err == nil && numericID > 0 {
+		if companyID <= 0 || model == "res.company" || model == "res.country" || model == "res.currency" {
+			return numericID, nil
+		}
+		ownKey := fmt.Sprintf("own:%d:%s:%d", companyID, model, numericID)
+		ownRedisKey := fmt.Sprintf("tenant:%d:idown:%s:%d", companyID, model, numericID)
+		if v, ok := c.uuidToID.Get(ownKey); ok {
+			if id, ok := v.(int); ok && id == numericID {
+				return numericID, nil
+			}
+		}
+		if c.redisClient != nil {
+			if raw, err := c.redisClient.Get(ctx, ownRedisKey).Result(); err == nil && raw == "1" {
+				c.uuidToID.Set(ownKey, numericID, c.cacheTTL)
+				return numericID, nil
+			}
+		}
+		var domain []any
+		if model == "res.partner" || model == "crm.stage" || model == "res.users" {
+			domain = []any{[]any{"id", "=", numericID}, "|", []any{"company_id", "=", companyID}, []any{"company_id", "=", false}}
+		} else {
+			domain = []any{[]any{"id", "=", numericID}, []any{"company_id", "=", companyID}}
+		}
+		rows, err := c.SearchRead(ctx, companyID, model, domain, SearchOptions{
+			Fields: []string{"id"},
+			Limit:  1,
+		})
+		if err != nil {
+			return 0, err
+		}
+		if len(rows) == 0 {
+			return 0, ErrNotFound
+		}
+		c.uuidToID.Set(ownKey, numericID, c.cacheTTL)
+		if c.redisClient != nil {
+			_ = c.redisClient.Set(ctx, ownRedisKey, "1", c.cacheTTL).Err()
+		}
 		return numericID, nil
 	}
 
 	cacheKey := fmt.Sprintf("u2i:%d:%s:%s", companyID, model, trimmed)
+	redisKey := fmt.Sprintf("tenant:%d:idmap:u2i:%s:%s", companyID, model, trimmed)
 	if v, ok := c.uuidToID.Get(cacheKey); ok {
 		if id, ok := v.(int); ok && id > 0 {
 			return id, nil
 		}
 	}
 	if c.redisClient != nil {
-		if raw, err := c.redisClient.Get(ctx, "polo:idmap:"+cacheKey).Result(); err == nil {
+		if raw, err := c.redisClient.Get(ctx, redisKey).Result(); err == nil {
 			if id, err := strconv.Atoi(raw); err == nil && id > 0 {
 				c.uuidToID.Set(cacheKey, id, c.cacheTTL)
 				return id, nil
@@ -655,13 +694,14 @@ func (c *HTTPClient) ResolveUUIDByID(ctx context.Context, companyID int, model s
 		return "", ErrNotFound
 	}
 	cacheKey := fmt.Sprintf("i2u:%d:%s:%d", companyID, model, id)
+	redisKey := fmt.Sprintf("tenant:%d:idmap:i2u:%s:%d", companyID, model, id)
 	if v, ok := c.idToUUID.Get(cacheKey); ok {
 		if s, ok := v.(string); ok && s != "" {
 			return s, nil
 		}
 	}
 	if c.redisClient != nil {
-		if raw, err := c.redisClient.Get(ctx, "polo:idmap:"+cacheKey).Result(); err == nil && raw != "" {
+		if raw, err := c.redisClient.Get(ctx, redisKey).Result(); err == nil && raw != "" {
 			c.idToUUID.Set(cacheKey, raw, c.cacheTTL)
 			return raw, nil
 		}
@@ -691,8 +731,8 @@ func (c *HTTPClient) cacheMapping(ctx context.Context, companyID int, model, leg
 	c.uuidToID.Set(u2i, id, c.cacheTTL)
 	c.idToUUID.Set(i2u, legacyUUID, c.cacheTTL)
 	if c.redisClient != nil {
-		_ = c.redisClient.Set(ctx, "polo:idmap:"+u2i, strconv.Itoa(id), c.cacheTTL).Err()
-		_ = c.redisClient.Set(ctx, "polo:idmap:"+i2u, legacyUUID, c.cacheTTL).Err()
+		_ = c.redisClient.Set(ctx, fmt.Sprintf("tenant:%d:idmap:u2i:%s:%s", companyID, model, legacyUUID), strconv.Itoa(id), c.cacheTTL).Err()
+		_ = c.redisClient.Set(ctx, fmt.Sprintf("tenant:%d:idmap:i2u:%s:%d", companyID, model, id), legacyUUID, c.cacheTTL).Err()
 	}
 }
 

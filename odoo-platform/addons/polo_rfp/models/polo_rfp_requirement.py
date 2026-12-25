@@ -266,5 +266,55 @@ class PoloReviewIssue(models.Model):
     def action_resolve(self):
         return self.write({'status': 'resolved', 'resolved_at': fields.Datetime.now()})
 
-    def action_waive(self):
-        return self.write({'status': 'waived', 'resolved_at': fields.Datetime.now()})
+    def action_waive(self, reason=None, approval_request_id=None):
+        """Waive a review issue: requires human Manager/Admin + >=30-char justification."""
+        from odoo.exceptions import AccessError, ValidationError
+        from odoo.addons.polo_core.models.mixins import assert_human_actor
+
+        user = assert_human_actor(
+            self.env,
+            'Waiving RFP review issues strictly requires an authenticated human Manager or Admin.',
+        )
+        if not (
+            self.env.su
+            or user.has_group('polo_core.group_polo_manager')
+            or user.has_group('polo_core.group_polo_admin')
+        ):
+            raise AccessError(
+                'Only Polo Managers or Administrators may waive RFP review issues.'
+            )
+        for rec in self:
+            justification = (reason or rec.recommendation or '').strip()
+            if len(justification) < 30:
+                raise ValidationError(
+                    'Waiving an RFP review issue requires a written justification of at least 30 characters.'
+                )
+            if rec.severity == 'critical' and not self.env.su:
+                settings = self.env['polo.org.settings'].sudo().search(
+                    [('company_id', '=', rec.company_id.id)], limit=1
+                )
+                if settings and settings.require_dual_control:
+                    if not approval_request_id:
+                        raise AccessError(
+                            '4-Eyes dual control required: waiving a critical review issue requires '
+                            "an approved polo.approval.request (action_type='review_issue.waive_critical')."
+                        )
+                    req = self.env['polo.approval.request'].browse(int(approval_request_id)).exists()
+                    if not req:
+                        raise ValidationError('Specified 4-Eyes approval request not found.')
+                    req.consume_for_execution('review_issue.waive_critical', rec.company_id.id)
+            rec.write({
+                'status': 'waived',
+                'recommendation': justification,
+                'resolved_at': fields.Datetime.now(),
+            })
+            self.env['polo.audit.log'].sudo().record(
+                company_id=rec.company_id.id,
+                actor_user_id=user.id,
+                action='review_issue.waived',
+                model_name=rec._name,
+                res_id=rec.id,
+                legacy_uuid=rec.legacy_uuid,
+                payload={'severity': rec.severity, 'reason': justification},
+            )
+        return True

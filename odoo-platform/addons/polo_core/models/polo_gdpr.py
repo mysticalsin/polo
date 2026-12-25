@@ -6,8 +6,10 @@ from odoo import api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
 from .fields_ext import BigIntField
+from .mixins import set_rls_company
 
 REDACTED_NAME = 'Redacted (GDPR Art. 17)'
+REDACTED_MARKER = '[REDACTED_GDPR_ART17]'
 
 
 class PoloGdprExport(models.Model):
@@ -45,8 +47,8 @@ class PoloGdprExport(models.Model):
     completed_at = fields.Datetime(string='Completed At')
 
     @api.model
-    def request_export(self, company_id=None):
-        """Request a single-flight GDPR Art. 20 export (Admin + human actor only)."""
+    def request_export(self, company_id=None, approval_request_id=None):
+        """Request a single-flight GDPR Art. 20 export (Admin + human actor + optional 4-eyes)."""
         self.env['polo.api.key']._assert_human_admin_actor()
         target_company = (
             self.env['res.company'].sudo().browse(int(company_id)).exists()
@@ -61,6 +63,23 @@ class PoloGdprExport(models.Model):
             and target_company != self.env.user.company_id
         ):
             raise AccessError('Cross-tenant GDPR export is prohibited.')
+
+        set_rls_company(self.env, target_company.id)
+
+        settings = self.env['polo.org.settings'].sudo().search(
+            [('company_id', '=', target_company.id)], limit=1
+        )
+        if settings and settings.require_dual_control and not self.env.su:
+            if not approval_request_id:
+                raise AccessError(
+                    '4-Eyes Maker-Checker dual control is enabled: an approved polo.approval.request '
+                    "(action_type='gdpr.export') is required."
+                )
+            req = self.env['polo.approval.request'].browse(int(approval_request_id)).exists()
+            if not req:
+                raise ValidationError('Specified 4-Eyes approval request not found.')
+            req.consume_for_execution('gdpr.export', target_company.id)
+
         in_flight = self.sudo().search([
             ('company_id', '=', target_company.id),
             ('status', 'in', ('pending', 'running')),
@@ -90,7 +109,7 @@ class PoloGdprExport(models.Model):
 
 class PoloGdprErasureLog(models.Model):
     _name = 'polo.gdpr.erasure.log'
-    _description = 'Polo GDPR Art. 17 Subject Erasure Audit Log'
+    _description = 'Polo GDPR Art. 17 Subject Erasure Audit Log (PostgreSQL WORM Trigger Protected)'
     _inherit = ['polo.legacy.uuid.mixin']
     _order = 'executed_at desc, id desc'
 
@@ -108,6 +127,7 @@ class PoloGdprErasureLog(models.Model):
         required=True,
         readonly=True,
         default=lambda self: self.env.user,
+        ondelete='restrict',
     )
     reason = fields.Text(string='Legal Basis / Ticket Reference', readonly=True)
     affected_counts_json = fields.Text(
@@ -128,6 +148,29 @@ class PoloGdprErasureLog(models.Model):
         default=fields.Datetime.now,
     )
 
+    def init(self):
+        """Install DB-level PostgreSQL ENABLE ALWAYS WORM trigger on polo_gdpr_erasure_log."""
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE OR REPLACE FUNCTION polo_gdpr_erasure_log_immutable_fn()
+            RETURNS TRIGGER AS $$
+            BEGIN
+                RAISE EXCEPTION
+                    'polo_gdpr_erasure_log is strictly append-only; % is prohibited', TG_OP
+                    USING ERRCODE = '42501';
+            END;
+            $$ LANGUAGE plpgsql;
+
+            DROP TRIGGER IF EXISTS polo_gdpr_erasure_log_immutable_trg ON polo_gdpr_erasure_log;
+            CREATE TRIGGER polo_gdpr_erasure_log_immutable_trg
+                BEFORE UPDATE OR DELETE OR TRUNCATE ON polo_gdpr_erasure_log
+                FOR EACH STATEMENT
+                EXECUTE FUNCTION polo_gdpr_erasure_log_immutable_fn();
+            ALTER TABLE polo_gdpr_erasure_log ENABLE ALWAYS TRIGGER polo_gdpr_erasure_log_immutable_trg;
+            """
+        )
+
     def write(self, vals):
         raise AccessError('GDPR erasure logs are immutable compliance evidence.')
 
@@ -143,12 +186,23 @@ class PoloGdprErasureLog(models.Model):
         model_fields = Model._fields
 
         domain_clauses = []
-        if 'email' in model_fields:
-            domain_clauses.append(('email', '=ilike', norm_email))
-        if 'email_from' in model_fields:
-            domain_clauses.append(('email_from', '=ilike', norm_email))
-        if 'attendee_email' in model_fields:
-            domain_clauses.append(('attendee_email', '=ilike', norm_email))
+        for email_col in (
+            'email',
+            'email_from',
+            'attendee_email',
+            'attendee_email_enc',
+            'from_email',
+            'contact_email',
+            'contact_email_enc',
+        ):
+            if email_col in model_fields:
+                domain_clauses.append((email_col, '=ilike', norm_email))
+        if 'to_emails_json' in model_fields:
+            domain_clauses.append(('to_emails_json', 'ilike', norm_email))
+        if 'transcript_text' in model_fields:
+            domain_clauses.append(('transcript_text', 'ilike', norm_email))
+        if 'body' in model_fields and model_name == 'polo.sms.message':
+            domain_clauses.append(('body', 'ilike', norm_email))
         if 'email_hash' in model_fields and email_hashes:
             domain_clauses.append(('email_hash', 'in', list(email_hashes)))
 
@@ -194,11 +248,27 @@ class PoloGdprErasureLog(models.Model):
             'attendee_email_enc',
             'attendee_phone',
             'attendee_phone_enc',
+            'from_email',
+            'to_emails_json',
+            'body_html',
+            'body_text',
+            'contact_email',
+            'contact_email_enc',
+            'transcript_text',
+            'recording_url',
+            'recording_s3_key',
             'intel_json',
             'engagement_notes',
         ):
             if clear_field in model_fields:
-                scrub_vals[clear_field] = False
+                field_obj = model_fields[clear_field]
+                if getattr(field_obj, 'required', False):
+                    scrub_vals[clear_field] = REDACTED_MARKER
+                else:
+                    scrub_vals[clear_field] = False
+
+        if model_name == 'polo.sms.message' and 'body' in model_fields:
+            scrub_vals['body'] = REDACTED_MARKER
 
         if 'active' in model_fields:
             scrub_vals['active'] = False
@@ -212,14 +282,23 @@ class PoloGdprErasureLog(models.Model):
         return len(records)
 
     @api.model
-    def action_execute_erasure(self, email, reason=None, company_id=None, extra_email_hashes=None):
-        """Execute GDPR Art. 17 erasure across all installed PII models with NULL tombstones.
+    def action_execute_erasure(
+        self,
+        email,
+        reason=None,
+        company_id=None,
+        extra_email_hashes=None,
+        approval_request_id=None,
+    ):
+        """Execute GDPR Art. 17 erasure across all installed PII models with NULL/redacted tombstones.
 
         Strictly enforces:
-          - Admin group + human actor (forbids API keys / non-admins).
+          - Admin group + human actor + optional 4-eyes approval when require_dual_control is active.
           - active_test=False so already-soft-deleted PII is also scrubbed.
-          - Clears email, email_enc, phone, phone_enc, AND email_hash to NULL (False).
-          - Records immutable polo.gdpr.erasure.log + polo.audit.log entry.
+          - Covers res.partner, crm.lead, polo.kam.consultant, polo.booking, polo.signature.signer,
+            polo.activity.attendee, polo.email.message, polo.sms.message, polo.cs.nps.survey,
+            polo.call.recording, and polo.reference.
+          - Records immutable WORM polo.gdpr.erasure.log + hash-chained polo.audit.log entry.
         """
         self.env['polo.api.key']._assert_human_admin_actor()
 
@@ -241,8 +320,29 @@ class PoloGdprErasureLog(models.Model):
         ):
             raise AccessError('Cross-tenant GDPR erasure is prohibited.')
 
-        # Match any stored email_hash variants (plain SHA-256 or caller-supplied HKDF HMAC hash).
+        set_rls_company(self.env, target_company.id)
+
         email_sha256 = hashlib.sha256(norm_email.encode('utf-8')).hexdigest()
+
+        settings = self.env['polo.org.settings'].sudo().search(
+            [('company_id', '=', target_company.id)], limit=1
+        )
+        if settings and settings.require_dual_control and not self.env.su:
+            if not approval_request_id:
+                raise AccessError(
+                    '4-Eyes Maker-Checker dual control is enabled: an approved polo.approval.request '
+                    "(action_type='gdpr.erasure') is required to execute GDPR Art. 17 erasure."
+                )
+            req = self.env['polo.approval.request'].browse(int(approval_request_id)).exists()
+            if not req:
+                raise ValidationError('Specified 4-Eyes approval request not found.')
+            req.consume_for_execution(
+                expected_action_type='gdpr.erasure',
+                expected_company_id=target_company.id,
+                expected_payload={'email_sha256': email_sha256},
+            )
+
+        # Match any stored email_hash variants (plain SHA-256 or caller-supplied HKDF HMAC hash).
         email_hashes = {email_sha256}
         if extra_email_hashes:
             for h in extra_email_hashes:
@@ -256,6 +356,11 @@ class PoloGdprErasureLog(models.Model):
             'polo.booking',
             'polo.signature.signer',
             'polo.activity.attendee',
+            'polo.email.message',
+            'polo.sms.message',
+            'polo.cs.nps.survey',
+            'polo.call.recording',
+            'polo.reference',
         )
         counts = {}
         total = 0

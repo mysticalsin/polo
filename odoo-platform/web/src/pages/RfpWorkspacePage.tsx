@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Check,
@@ -10,11 +11,19 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { poloApi, subscribeRfpStream } from '../lib/api';
+import {
+  generateIdempotencyKey,
+  poloApi,
+  subscribeRfpStream,
+  usePoloQuery,
+} from '../lib/api';
 import { EVIDENCE_WEIGHTS } from '../lib/bidMath';
 import { useI18n } from '../lib/i18n';
-import type { BidFactItem, RfpWorkspace } from '../lib/types';
+import type { BidFactItem } from '../lib/types';
 import { ErrorState, LoadingState, NdaTierBadge, StatusBadge } from '../components/StateViews';
+import { useToast } from '../components/Toaster';
+
+const DISMISS_UNDO_WINDOW_MS = 5_000;
 
 export interface BidFactStripProps {
   facts: readonly BidFactItem[];
@@ -63,7 +72,7 @@ export const BidFactComplianceStrip: React.FC<BidFactStripProps> = ({
                   <span className="font-mono text-xs font-semibold polo-brand-text">
                     {fact.requirementCode}
                   </span>
-                  <StatusBadge tone={bandTone}>
+                  <StatusBadge tone={bandTone} className="tabular-nums">
                     {fact.band} ({(fact.scoreBps / 100).toFixed(0)}%)
                   </StatusBadge>
                   <StatusBadge tone={statusTone}>{fact.status}</StatusBadge>
@@ -96,7 +105,7 @@ export const BidFactComplianceStrip: React.FC<BidFactStripProps> = ({
 
             <p className="text-xs leading-relaxed">{fact.claim}</p>
 
-            {/* Evidence Kinds Pills (ADR-0004 exact provenance) */}
+            {/* Evidence Kinds Pills */}
             <div className="flex flex-wrap items-center gap-1.5" aria-label="Evidence kinds">
               {fact.evidenceKinds.map((kind) => {
                 const meta = EVIDENCE_WEIGHTS[kind];
@@ -110,21 +119,14 @@ export const BidFactComplianceStrip: React.FC<BidFactStripProps> = ({
             </div>
 
             <p className="text-[11px]" style={{ color: 'var(--fg-secondary)' }}>
-              <strong>Rationale:</strong> {fact.rationale} · Agent:{' '}
+              <strong>Rationale:</strong> {fact.rationale} · Proposed by:{' '}
               <span className="font-mono">{fact.producedByAgentKey}</span>
             </p>
 
-            {/* Verbatim Source Quote Citations */}
+            {/* Verbatim Source Quote Citations (full subtle border — zero one-sided accent strip) */}
             <div className="space-y-2 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
               {fact.citations.map((cit) => (
-                <blockquote
-                  key={cit.id}
-                  className="m-0 p-3 rounded-lg border-s-2 text-xs space-y-1"
-                  style={{
-                    backgroundColor: 'var(--surface-soft)',
-                    borderInlineStartColor: 'var(--brand-primary)',
-                  }}
-                >
+                <blockquote key={cit.id} className="polo-subpanel m-0 p-3 text-xs space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <span className="font-semibold inline-flex items-center gap-1">
                       <Quote className="h-3 w-3 polo-brand-text" aria-hidden="true" />
@@ -150,32 +152,123 @@ export const BidFactComplianceStrip: React.FC<BidFactStripProps> = ({
   );
 };
 
+interface PendingDismissal {
+  timerId: number;
+  previousStatus: BidFactItem['status'];
+  toastId: string;
+  idempotencyKey: string;
+}
+
 export const RfpWorkspacePage: React.FC = () => {
   const { t } = useI18n();
-  const [workspace, setWorkspace] = useState<RfpWorkspace | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const toast = useToast();
+  const [searchParams] = useSearchParams();
+  const workspaceId = searchParams.get('ws') || 'ws-142';
+
+  const {
+    data: workspace,
+    setData: setWorkspace,
+    loading,
+    error,
+    reload,
+  } = usePoloQuery(`rfp:${workspaceId}`, (signal) => poloApi.getRfpWorkspace(workspaceId, signal));
+
   const [streamStatus, setStreamStatus] = useState<'streaming' | 'preview' | 'disconnected'>('disconnected');
   const [busyFactId, setBusyFactId] = useState<string | null>(null);
+  const [busyIssueId, setBusyIssueId] = useState<string | null>(null);
   const [gateBusy, setGateBusy] = useState<'gate1' | 'gate2' | null>(null);
   const [banner, setBanner] = useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const ws = await poloApi.getRfpWorkspace('ws-142');
-      setWorkspace(ws);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load RFP workspace');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const pendingDismissalsRef = useRef<Map<string, PendingDismissal>>(new Map());
+  const mountedRef = useRef(true);
+
+  const commitDismissal = useCallback(
+    async (factId: string, useKeepalive = false) => {
+      const pending = pendingDismissalsRef.current.get(factId);
+      if (!pending) return;
+      window.clearTimeout(pending.timerId);
+      pendingDismissalsRef.current.delete(factId);
+      toast.dismiss(pending.toastId);
+
+      if (mountedRef.current) setBusyFactId(factId);
+      try {
+        const res = await poloApi.decideBidFact(factId, 'dismiss', undefined, {
+          keepalive: useKeepalive,
+          idempotencyKey: pending.idempotencyKey,
+        });
+        if (!mountedRef.current) return;
+        setWorkspace((prev) =>
+          prev
+            ? {
+                ...prev,
+                bidFacts: prev.bidFacts.map((f) =>
+                  f.id === factId
+                    ? {
+                        ...f,
+                        status: res.status,
+                        decidedBy: 'Current Reviewer',
+                        decidedAt: new Date().toISOString(),
+                      }
+                    : f,
+                ),
+              }
+            : prev,
+        );
+        setBanner({
+          tone: 'success',
+          text: `Claim ${factId} permanently dismissed and blocked from re-proposal.`,
+        });
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setWorkspace((prev) =>
+          prev
+            ? {
+                ...prev,
+                bidFacts: prev.bidFacts.map((f) =>
+                  f.id === factId ? { ...f, status: pending.previousStatus } : f,
+                ),
+              }
+            : prev,
+        );
+        const msg = err instanceof Error ? err.message : 'Unable to dismiss claim';
+        setBanner({ tone: 'danger', text: msg });
+        toast.error(msg);
+      } finally {
+        if (mountedRef.current) setBusyFactId(null);
+      }
+    },
+    [setWorkspace, toast],
+  );
+
+  const flushAllPendingDismissals = useCallback(
+    (useKeepalive: boolean) => {
+      for (const factId of Array.from(pendingDismissalsRef.current.keys())) {
+        void commitDismissal(factId, useKeepalive);
+      }
+    },
+    [commitDismissal],
+  );
+
+  const flushRef = useRef(flushAllPendingDismissals);
+  flushRef.current = flushAllPendingDismissals;
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    mountedRef.current = true;
+    const onPageHide = () => flushRef.current(true);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushRef.current(true);
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushRef.current(true);
+    };
+  }, []);
 
   useEffect(() => {
     if (!workspace) return;
@@ -191,10 +284,7 @@ export const RfpWorkspacePage: React.FC = () => {
               st.key === ev.stageKey
                 ? {
                     ...st,
-                    status:
-                      ev.status === 'failed'
-                        ? 'blocked'
-                        : ev.status,
+                    status: ev.status === 'failed' ? 'blocked' : ev.status,
                   }
                 : st,
             ),
@@ -203,13 +293,73 @@ export const RfpWorkspacePage: React.FC = () => {
       },
       setStreamStatus,
     );
-  }, [workspace?.id, workspace?.orchestrationId]);
+  }, [workspace?.id, workspace?.orchestrationId, setWorkspace]);
 
   const handleBidFactDecision = async (factId: string, decision: 'accept' | 'dismiss') => {
+    if (!workspace) return;
+
+    // Client-buffered 5-second Undo toast for terminal Dismiss (preserves DB terminal invariant)
+    if (decision === 'dismiss') {
+      if (pendingDismissalsRef.current.has(factId)) return;
+      const target = workspace.bidFacts.find((f) => f.id === factId);
+      if (!target || target.status === 'DISMISSED') return;
+
+      const previousStatus = target.status;
+      const idempotencyKey = generateIdempotencyKey();
+      const toastId = `undo_bidfact_${factId}`;
+
+      setWorkspace((prev) =>
+        prev
+          ? {
+              ...prev,
+              bidFacts: prev.bidFacts.map((f) =>
+                f.id === factId ? { ...f, status: 'DISMISSED' } : f,
+              ),
+            }
+          : prev,
+      );
+
+      const timerId = window.setTimeout(() => {
+        void commitDismissal(factId, false);
+      }, DISMISS_UNDO_WINDOW_MS);
+
+      pendingDismissalsRef.current.set(factId, {
+        timerId,
+        previousStatus,
+        toastId,
+        idempotencyKey,
+      });
+
+      toast.warning(`Claim ${target.requirementCode} queued for permanent dismissal (commits in 5s).`, {
+        id: toastId,
+        durationMs: DISMISS_UNDO_WINDOW_MS,
+        undoLabel: 'Undo Dismiss',
+        onUndo: () => {
+          const entry = pendingDismissalsRef.current.get(factId);
+          if (!entry) return;
+          window.clearTimeout(entry.timerId);
+          pendingDismissalsRef.current.delete(factId);
+          setWorkspace((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  bidFacts: prev.bidFacts.map((f) =>
+                    f.id === factId ? { ...f, status: entry.previousStatus } : f,
+                  ),
+                }
+              : prev,
+          );
+          toast.info(`Dismissal canceled — ${target.requirementCode} restored to Proposed.`);
+        },
+      });
+      return;
+    }
+
+    // Immediate human-gated Accept
     setBusyFactId(factId);
     setBanner(null);
     try {
-      const res = await poloApi.decideBidFact(factId, decision);
+      const res = await poloApi.decideBidFact(factId, 'accept');
       setWorkspace((prev) =>
         prev
           ? {
@@ -227,34 +377,72 @@ export const RfpWorkspacePage: React.FC = () => {
             }
           : prev,
       );
-      setBanner({
-        tone: 'success',
-        text:
-          decision === 'accept'
-            ? `BidFact ${factId} accepted and applied to compliance matrix.`
-            : `BidFact ${factId} dismissed terminally (re-proposal blocked via value_hash).`,
-      });
+      const msg = `Claim ${factId} accepted and promoted to the compliance matrix.`;
+      setBanner({ tone: 'success', text: msg });
+      toast.success(msg);
     } catch (err) {
-      setBanner({
-        tone: 'danger',
-        text: err instanceof Error ? err.message : 'Unable to record BidFact decision',
-      });
+      const msg = err instanceof Error ? err.message : 'Unable to record claim decision';
+      setBanner({ tone: 'danger', text: msg });
+      toast.error(msg);
     } finally {
       setBusyFactId(null);
     }
   };
 
-  const toggleIssueResolved = (issueId: string) => {
+  /**
+   * Persist review issue status to backend API with optimistic UI & rollback on error.
+   */
+  const toggleIssueResolved = async (issueId: string, isUndo = false) => {
+    if (!workspace) return;
+    const target = workspace.reviewIssues.find((iss) => iss.id === issueId);
+    if (!target) return;
+
+    const prevResolved = target.resolved;
+    const nextResolved = !prevResolved;
+    setBusyIssueId(issueId);
+
     setWorkspace((prev) =>
       prev
         ? {
             ...prev,
             reviewIssues: prev.reviewIssues.map((iss) =>
-              iss.id === issueId ? { ...iss, resolved: !iss.resolved } : iss,
+              iss.id === issueId ? { ...iss, resolved: nextResolved } : iss,
             ),
           }
         : prev,
     );
+
+    try {
+      await poloApi.updateReviewIssue(workspace.id, issueId, nextResolved);
+      if (!isUndo) {
+        toast.success(
+          nextResolved ? 'Review issue marked resolved.' : 'Review issue reopened.',
+          {
+            undoLabel: 'Undo',
+            durationMs: 5000,
+            onUndo: () => {
+              void toggleIssueResolved(issueId, true);
+            },
+          },
+        );
+      }
+    } catch (err) {
+      setWorkspace((prev) =>
+        prev
+          ? {
+              ...prev,
+              reviewIssues: prev.reviewIssues.map((iss) =>
+                iss.id === issueId ? { ...iss, resolved: prevResolved } : iss,
+              ),
+            }
+          : prev,
+      );
+      const msg = err instanceof Error ? err.message : 'Unable to persist review issue status';
+      setBanner({ tone: 'danger', text: msg });
+      toast.error(msg);
+    } finally {
+      setBusyIssueId(null);
+    }
   };
 
   const handleGateApprove = async (gate: 'approve-drafting' | 'rfp-approve') => {
@@ -282,26 +470,29 @@ export const RfpWorkspacePage: React.FC = () => {
             }
           : prev,
       );
-      setBanner({
-        tone: 'success',
-        text:
-          gate === 'rfp-approve'
-            ? 'Gate 2 approved with approval_confirmed=true; compliance_fill stage unlocked.'
-            : 'Gate 1 (Approve Drafting) signed by human reviewer.',
-      });
+      const msg =
+        gate === 'rfp-approve'
+          ? 'Gate 2 final approval recorded; compliance fill stage unlocked.'
+          : 'Gate 1 drafting plan approved by human reviewer.';
+      setBanner({ tone: 'success', text: msg });
+      toast.success(msg);
     } catch (err) {
-      setBanner({
-        tone: 'danger',
-        text: err instanceof Error ? err.message : 'Gate approval failed',
-      });
+      const msg = err instanceof Error ? err.message : 'Gate approval failed';
+      setBanner({ tone: 'danger', text: msg });
+      toast.error(msg);
     } finally {
       setGateBusy(null);
     }
   };
 
-  if (loading) return <LoadingState label={t('common.loading')} />;
+  if (loading && !workspace) return <LoadingState label={t('common.loading')} variant="cards" />;
   if (error || !workspace) {
-    return <ErrorState message={error || 'Unable to load RFP Workspace'} onRetry={() => void load()} />;
+    return (
+      <ErrorState
+        message={error || 'Unable to load RFP Workspace'}
+        onRetry={() => void reload()}
+      />
+    );
   }
 
   const blockingIssues = workspace.reviewIssues.filter(
@@ -325,9 +516,9 @@ export const RfpWorkspacePage: React.FC = () => {
         <StatusBadge tone={streamStatus === 'streaming' ? 'success' : 'neutral'}>
           <Radio className="h-3.5 w-3.5" aria-hidden="true" />
           <span>
-            SSE Stream:{' '}
+            Live Pipeline Stream:{' '}
             {streamStatus === 'streaming'
-              ? 'Connected (Live)'
+              ? 'Connected'
               : streamStatus === 'preview'
                 ? 'Offline Preview'
                 : 'Standby'}
@@ -346,11 +537,11 @@ export const RfpWorkspacePage: React.FC = () => {
           <ShieldAlert className="h-5 w-5 shrink-0 mt-0.5" style={{ color: 'var(--danger)' }} aria-hidden="true" />
           <div className="text-xs space-y-1">
             <div className="font-semibold" style={{ color: 'var(--danger)' }}>
-              NDA Tier-D Strict Sovereignty Gate Active
+              NDA Tier-D · No AI Processing Allowed
             </div>
             <p>
-              External cloud LLM calls and third-party Dust executors are fail-closed blocked for all documents tagged{' '}
-              <code>nda_tier=&apos;D&apos;</code>. Only on-premise sovereign models and verified human review are permitted.
+              No AI Processing Allowed for documents classified as Tier-D confidential. External cloud models
+              and automated AI execution are fail-closed blocked; only verified human review is permitted.
             </p>
           </div>
         </div>
@@ -359,23 +550,24 @@ export const RfpWorkspacePage: React.FC = () => {
       {banner && (
         <div
           role={banner.tone === 'success' ? 'status' : 'alert'}
-          className="px-4 py-3 rounded-lg text-xs font-medium"
+          className="px-4 py-3 rounded-lg text-xs font-medium border"
           style={{
             backgroundColor: banner.tone === 'success' ? 'var(--success-tint)' : 'var(--danger-tint)',
             color: banner.tone === 'success' ? 'var(--success)' : 'var(--danger)',
+            borderColor: banner.tone === 'success' ? 'var(--success)' : 'var(--danger)',
           }}
         >
           {banner.text}
         </div>
       )}
 
-      {/* 10-Stage Live SSE RFP Pipeline Progress Bar */}
+      {/* 10-Stage Live RFP Pipeline Progress Bar (GPU scaleX — zero transition-all) */}
       <section className="polo-card p-5 space-y-4" aria-label="10-Stage RFP Pipeline">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold">10-Stage RFP Automation Pipeline</h2>
-            <p className="text-xs" style={{ color: 'var(--fg-secondary)' }}>
-              Orchestration <span className="font-mono">{workspace.orchestrationId}</span> · {completedStages}/10 stages complete ({progressPct}%)
+            <p className="text-xs tabular-nums" style={{ color: 'var(--fg-secondary)' }}>
+              Run <span className="font-mono">{workspace.orchestrationId}</span> · {completedStages}/10 stages complete ({progressPct}%)
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -393,11 +585,6 @@ export const RfpWorkspacePage: React.FC = () => {
               disabled={workspace.gate2Approved || blockingIssues.length > 0 || gateBusy === 'gate2'}
               onClick={() => void handleGateApprove('rfp-approve')}
               className="polo-btn-primary px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
-              title={
-                blockingIssues.length > 0
-                  ? 'Resolve all High/Critical review issues before Gate 2 approval'
-                  : 'Approve Gate 2 and trigger compliance_fill'
-              }
             >
               <FileCheck className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
@@ -405,7 +592,7 @@ export const RfpWorkspacePage: React.FC = () => {
                   ? 'Gate 2 Approved'
                   : blockingIssues.length > 0
                     ? `Gate 2 Blocked (${blockingIssues.length} High/Critical)`
-                    : 'Approve Gate 2 (RFP Final)'}
+                    : 'Approve Gate 2 (Final RFP)'}
               </span>
             </button>
           </div>
@@ -420,8 +607,11 @@ export const RfpWorkspacePage: React.FC = () => {
           aria-valuemax={100}
         >
           <div
-            className="h-full transition-all"
-            style={{ width: `${progressPct}%`, backgroundColor: 'var(--brand-primary)' }}
+            className="polo-progress-fill rounded-full"
+            style={{
+              transform: `scaleX(${progressPct / 100})`,
+              backgroundColor: 'var(--brand-primary)',
+            }}
           />
         </div>
 
@@ -441,7 +631,7 @@ export const RfpWorkspacePage: React.FC = () => {
                 : stage.status === 'awaiting_approval'
                   ? 'var(--warning)'
                   : stage.status === 'running'
-                    ? 'var(--brand-primary)'
+                    ? 'var(--brand-fg)'
                     : 'var(--fg-secondary)';
             return (
               <li
@@ -459,55 +649,61 @@ export const RfpWorkspacePage: React.FC = () => {
         </ol>
       </section>
 
-      {/* 5-Persona Review Issues (Gate 2 Blocker) */}
+      {/* 5-Persona Review Issues (Persisted via API with Rollback + Undo) */}
       <section className="polo-card p-5 space-y-3" aria-label="Gate 2 Review Issues">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold inline-flex items-center gap-2">
             <AlertTriangle className="h-4 w-4" style={{ color: 'var(--warning)' }} aria-hidden="true" />
-            <span>5-Persona Review Issues (Gate 2 Requires 0 High/Critical Open)</span>
+            <span>5-Persona Review Issues (Gate 2 Requires 0 Open High/Critical)</span>
           </h2>
-          <StatusBadge tone={blockingIssues.length === 0 ? 'success' : 'danger'}>
+          <StatusBadge tone={blockingIssues.length === 0 ? 'success' : 'danger'} className="tabular-nums">
             {blockingIssues.length} Blocking
           </StatusBadge>
         </div>
-        <div className="space-y-2">
-          {workspace.reviewIssues.map((issue) => (
-            <div
-              key={issue.id}
-              className="p-3 rounded-lg border flex flex-wrap items-center justify-between gap-3 text-xs"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--surface-soft)' }}
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge
-                  tone={
-                    issue.severity === 'critical' || issue.severity === 'high' ? 'danger' : 'warning'
-                  }
-                >
-                  {issue.severity.toUpperCase()}
-                </StatusBadge>
-                <StatusBadge tone="neutral">{issue.persona}</StatusBadge>
-                <span className={issue.resolved ? 'line-through opacity-60' : 'font-medium'}>
-                  {issue.title}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => toggleIssueResolved(issue.id)}
-                className="polo-btn-secondary px-2.5 py-1 text-[11px]"
+        {workspace.reviewIssues.length === 0 ? (
+          <p className="text-xs" style={{ color: 'var(--fg-secondary)' }}>
+            No open review findings for this workspace.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {workspace.reviewIssues.map((issue) => (
+              <div
+                key={issue.id}
+                className="polo-subpanel p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
               >
-                {issue.resolved ? 'Reopen Issue' : 'Mark Resolved'}
-              </button>
-            </div>
-          ))}
-        </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge
+                    tone={
+                      issue.severity === 'critical' || issue.severity === 'high' ? 'danger' : 'warning'
+                    }
+                  >
+                    {issue.severity.toUpperCase()}
+                  </StatusBadge>
+                  <StatusBadge tone="neutral">{issue.persona}</StatusBadge>
+                  <span className={issue.resolved ? 'line-through opacity-60' : 'font-medium'}>
+                    {issue.title}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={busyIssueId === issue.id}
+                  onClick={() => void toggleIssueResolved(issue.id)}
+                  className="polo-btn-secondary px-2.5 py-1 text-[11px]"
+                >
+                  {issue.resolved ? 'Reopen Issue' : 'Mark Resolved'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Propose-Only BidFact Compliance Strip */}
       <section className="space-y-3" aria-label="Propose-Only BidFact Compliance Ledger">
         <div>
-          <h2 className="text-base font-semibold">Propose-Only BidFact Compliance Strip (ADR-0003 & ADR-0004)</h2>
+          <h2 className="text-base font-semibold">Propose-Only BidFact Compliance Strip</h2>
           <p className="text-xs" style={{ color: 'var(--fg-secondary)' }}>
-            AI agents propose claims priced deterministically by Rust polo-engine noisy-OR scorer. Humans accept or terminally dismiss every claim.
+            Proposed claims carry deterministic confidence bands and verbatim citations. Dismissing a claim uses a 5-second Undo window before permanent lock.
           </p>
         </div>
         <BidFactComplianceStrip

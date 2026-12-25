@@ -1,9 +1,12 @@
+# -*- coding: utf-8 -*-
 from datetime import timedelta
 import re
 
 from odoo import api, fields, models
 from odoo.exceptions import AccessError
 from odoo.addons.polo_core.models.fields_ext import BigIntField
+
+_RETENTION_PURGE_TOKEN = object()
 
 PII_SCRUB_PATTERNS = (
     (re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'), '[EMAIL_REDACTED]'),
@@ -67,6 +70,17 @@ class PoloAiInvocation(models.Model):
         ),
     ]
 
+    def init(self):
+        super().init()
+        self.env.cr.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_polo_ai_inv_co_invoked
+                ON polo_ai_invocation (company_id, invoked_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_polo_ai_inv_invoked_brin
+                ON polo_ai_invocation USING brin (invoked_at);
+            """
+        )
+
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
@@ -82,18 +96,35 @@ class PoloAiInvocation(models.Model):
         )
 
     def unlink(self):
-        if not self.env.context.get('polo_allow_retention_purge'):
+        if self.env.context.get('_polo_ai_purge_token') is not _RETENTION_PURGE_TOKEN:
             raise AccessError(
                 'EU AI Act Art. 50 invocation logs can only be purged via the retention cron.'
             )
         return super().unlink()
 
     @api.model
-    def cron_purge_expired_invocations(self, retention_days=90):
-        """EU AI Act Art. 50 retention: purge AI invocation records older than retention_days."""
+    def cron_purge_expired_invocations(self, retention_days=90, batch_size=5000):
+        """EU AI Act Art. 50 retention: chunked 5,000-row SQL purge preventing single-tx OOM."""
         cutoff = fields.Datetime.now() - timedelta(days=int(retention_days))
-        expired = self.sudo().search([('invoked_at', '<', cutoff)])
-        count = len(expired)
-        if count:
-            expired.with_context(polo_allow_retention_purge=True).unlink()
-        return count
+        chunk = max(100, min(int(batch_size or 5000), 20000))
+        total_deleted = 0
+        while True:
+            self.env.cr.execute(
+                """
+                DELETE FROM polo_ai_invocation
+                WHERE id IN (
+                    SELECT id FROM polo_ai_invocation
+                    WHERE invoked_at < %s
+                    ORDER BY id ASC
+                    LIMIT %s
+                )
+                """,
+                (cutoff, chunk),
+            )
+            deleted = self.env.cr.rowcount or 0
+            total_deleted += deleted
+            if deleted < chunk:
+                break
+        if total_deleted:
+            self.invalidate_model()
+        return total_deleted

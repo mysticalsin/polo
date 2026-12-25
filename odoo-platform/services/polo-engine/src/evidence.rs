@@ -164,10 +164,11 @@ impl EvidenceKind {
 /// What a tool hands the ledger (ADR-0004 Decision 5).
 ///
 /// Deliberately carries NO `score`, `confidence`, `confidence_bps`, `weight`,
-/// `band`, or `certainty` field. Any caller-supplied confidence in JSON is
-/// ignored rather than merged.
+/// `band`, or `certainty` field. Any caller-supplied extra field in JSON is
+/// strictly rejected at deserialization (`deny_unknown_fields`) so illegal
+/// confidence-smuggling states are unrepresentable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Observation {
     pub kind: EvidenceKind,
     pub detail: String,
@@ -205,8 +206,10 @@ impl EvidenceBand {
 pub struct Scored {
     pub score: f64,
     pub confidence_bps: u32,
+    pub score_bps: u32,
     pub band: Option<EvidenceBand>,
     pub has_primary: bool,
+    pub evidence_kinds: Vec<EvidenceKind>,
     pub rationale: String,
 }
 
@@ -216,8 +219,10 @@ pub fn score_evidence(evidence: &[Observation]) -> Scored {
         return Scored {
             score: 0.0,
             confidence_bps: 0,
+            score_bps: 0,
             band: None,
             has_primary: false,
+            evidence_kinds: Vec::new(),
             rationale: "No evidence.".to_string(),
         };
     }
@@ -237,13 +242,29 @@ pub fn score_evidence(evidence: &[Observation]) -> Scored {
         score = score.min(CONTRADICTED);
     }
 
+    let bps = to_confidence_bps(score);
+    let mut evidence_kinds = Vec::with_capacity(evidence.len());
+    for item in evidence {
+        if !evidence_kinds.contains(&item.kind) {
+            evidence_kinds.push(item.kind);
+        }
+    }
+
     Scored {
         score,
-        confidence_bps: to_confidence_bps(score),
+        confidence_bps: bps,
+        score_bps: bps,
         band: band_for(score, has_primary),
         has_primary,
+        evidence_kinds,
         rationale: rationale_for(evidence, contradicted, has_primary),
     }
+}
+
+/// Canonical ADR-0004 scorer with observation deduplication matching `adr0004_scorer.py`.
+pub fn score_evidence_deduped(evidence: &[Observation]) -> Scored {
+    let deduped = dedupe_observations(evidence);
+    score_evidence(&deduped)
 }
 
 /// Map `(score, has_primary)` to an [`EvidenceBand`].
@@ -263,12 +284,13 @@ pub fn band_for(score: f64, has_primary: bool) -> Option<EvidenceBand> {
     None
 }
 
-/// Convert a `[0.0, 0.99]` score to integer basis points (`0..=9900`).
+/// Convert a `[0.0, 0.99]` score to integer basis points (`0..=9900`) using exact
+/// half-up rounding (`floor(x + 0.5)`) matching JS `Math.round` and Python `math.floor`.
 pub fn to_confidence_bps(score: f64) -> u32 {
-    if score <= 0.0 {
+    if !score.is_finite() || score <= 0.0 {
         return 0;
     }
-    (score * 10_000.0).round() as u32
+    ((score * 10_000.0) + 0.5).floor() as u32
 }
 
 /// Deduplicate observations by `(kind, source_chunk_id ?? source_url ?? "")`
@@ -717,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn smuggled_confidence_in_json_is_ignored() {
+    fn smuggled_confidence_in_json_is_rejected() {
         let payload = r#"{
             "kind": "similar-requirement-only",
             "detail": "we are extremely confident",
@@ -725,10 +747,11 @@ mod tests {
             "confidence": 0.99,
             "confidenceBps": 9900
         }"#;
-        let parsed: Observation = serde_json::from_str(payload).unwrap();
-        let scored = score_evidence(&[parsed]);
-        assert_close(scored.score, 0.20);
-        assert_eq!(scored.band, None);
+        let parsed: Result<Observation, _> = serde_json::from_str(payload);
+        assert!(
+            parsed.is_err(),
+            "ADR-0004 Decision 5: smuggled confidence/score fields MUST be rejected"
+        );
     }
 
     #[test]

@@ -600,7 +600,6 @@ async def test_calls_ai_fails_closed_when_serum_policy_none_or_unapproved(
                     call_session_id="call-blocked",
                     audio_url="https://recordings.example.com/blocked.wav",
                     approval_confirmed=True,
-                    serum_policy=None,
                 )
             )
         assert exc_info.value.decision.status == "denied"

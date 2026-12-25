@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@bidstack/db": "workspace:*",
-    "@fastify/rate-limit": "^10.2.1",
+    "@fastify/rate-limit": "^11.3.0",
     "@fastify/sensible": "^6.0.1",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "dotenv-flow": "^4.1.0",
